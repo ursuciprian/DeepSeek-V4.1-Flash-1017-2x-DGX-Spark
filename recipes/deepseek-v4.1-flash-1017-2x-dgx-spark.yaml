@@ -9,7 +9,7 @@
 #
 # Run:  sparkrun run recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml --hosts <head>,<worker> \
 #         -e DS41_MASTER=<head CX-7 IPv4> --no-follow
-# then poll http://<head>:8888/health. A boot takes about 5 minutes.
+# then poll http://<head>:8888/health. A boot takes about 2 minutes.
 #
 # Host paths. sparkrun fills {model} in `command` from the `model:` field below and mounts that folder into the
 # container at the same path. It does not fill placeholders in `executor_config.volumes`, and `-o model=...` does
@@ -21,11 +21,11 @@
 # (in the image) uses it unless DS41_MASTER is set. On a Spark that address is often Wi-Fi, so pass the head's
 # CX-7 address with `-e DS41_MASTER=<ip>`. NCCL's RoCE v2 GID index is read from sysfs on each rank at start.
 #
-# Image: v1.2.3 (engine commit 1e23063), digest sha256:acdbe63c3140661c912aacce0221f8a09ba2b90357ee1fe49bc1f4921b7447cb
+# Image: v1.2.4 (engine commit 20b5899), digest sha256:1923f1c66e662f40e2f5845ee4ef1a23f4e0ed19b9c406e646e373093ea32459
 description: DeepSeek-V4.1-Flash-1017 EXL3 2.9 bpw, TP=2 over two DGX Sparks, Engram rows from local NVMe
 model: /srv/ds41/checkpoint-d1
 runtime: sglang
-container: ghcr.io/ursuciprian/ds41-tensorfold:v1.2.3
+container: ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4
 
 min_nodes: 2
 max_nodes: 2
@@ -113,9 +113,9 @@ env:
   TF_DSV41_DRAFT_DEPTH: '5'
   TF_DSV41_DEPTH: ratio
   TF_DSV41_DEPTH_JOINT: '2'
-  TF_DSV41_ROUND_MS: 26.26,31.08,35.93,40.52,43.32,46.42,51.29,54.28
   TF_DSV41_SPEC_DRAFT: '1'
   TF_DSV41_CALIB: real
+  TF_DSV41_LOAD_THREADS: '8'
   TF_DSV41_GPU_SAMPLE: '1'                        # sample on the GPU for every sampler, card sampler included
   TF_DSV41_DRAFT_GRAPH_SLOTS: '8'
   TF_DSV41_FIRST_SERIAL: '1'                      # a request's first round verifies alone: lower time to first token
@@ -128,6 +128,7 @@ env:
   # the same long prefix. For one user or one trusted team only. On a shared server add TF_DSV41_SESSIONS: '0', which
   # turns off both; '0' here turns off only the system-part snapshots. README "Shared servers", issue #13.
   TF_DSV41_PREFIX_SHARE: '1024'
+  TF_DSV41_FAST_TURN_SNAP: '1'
   TF_DSV41_THINKING: '1'
   TF_DSV41_DEFAULT_EFFORT: high
   TF_DSV41_GRAMMAR: '1'
@@ -142,6 +143,8 @@ env:
   TF_DSV41_BRANCHES_PRIO: side
   TF_DSV41_DENSE: '0'
   TF_DSV41_DENSE_V3: '1'
+  TF_DSV41_DENSE_V3_WIDE: '1'
+  TF_DSV41_DENSE_V3_SK3: '1'
   TF_DSV41_EXPERT_LOADS: '1'
   TF_DSV41_EXPERT_MIN_K: '3'
   TF_DSV41_EXPERT_RENORM: orig
@@ -157,14 +160,15 @@ env:
   TF_DSV41_L2PF_PACE_GBPS: '150'
   TF_DSV41_MHC_BM: '64'
   TF_DSV41_MHC_CUDA: '1'
+  TF_DSV41_MHC_CUDA_ROWS: '32'
   TF_DSV41_MHC_DEC: '1'
   TF_DSV41_MHC_FIN2: '1'
-  TF_DSV41_MHC_FIN_CTAS: '8'
+  TF_DSV41_MHC_FIN_CTAS: '16'
   TF_DSV41_MHC_FN: bf16
   TF_DSV41_MHC_PF: '1'
   TF_DSV41_MHC_WARPS: '8'
   TF_DSV41_PARTIAL_BF16: '1'
-  TF_DSV41_PDL: '0'
+  TF_DSV41_PDL: 'seg,single,triton'
   TF_DSV41_PLAIN_TRITON: '1'
   TF_DSV41_PLAN_LINK: rdma
   TF_DSV41_PLAN_PIN: auto
@@ -175,17 +179,18 @@ env:
   TF_DSV41_RMS_PAIR: '1'
   TF_DSV41_ROPE_INPLACE: '1'
   TF_DSV41_ROUTER: gemv
-  # x3ld walks the member tile fastest in windows above 16 rows (v1.2.3): same bits, code C8 +2.1% in my A/B
+  # x3ld walks the member tile fastest in windows above 16 rows (v1.2.3) and fuses prep, gate/up epilogue and bf16 down combine (v1.2.4)
+  TF_DSV41_GROUP_WIDE: '1'
   TF_DSV41_X3LD_MTILE_FAST: '1'
-  # prefill: fast kernels with the tuned grouped-GEMM table baked in the image, 2048-row chunks. PF_MOE_LEAN plans
-  # the MoE without host syncs, PF_SHARED_SIDE runs the shared expert on a side stream in prefill runs of up to
-  # 64 rows, PF_ATTN_STREAMS the attention projections on parallel streams in runs of up to 128 rows (same bits)
+  TF_DSV41_X3LD_FUSED: '1'
+  # prefill: fast kernels with 128B-aligned x3gm LDGSTS + CUDA plan + tuned GM_DN1 table baked in the image, 2048-row chunks
   TF_DSV41_PREFILL: full
   TF_DSV41_PREFILL_KERNELS: fast
   TF_DSV41_GM_TUNE: /opt/tf-cache/gm-tune-1017.json
   TF_DSV41_EXPERT_PREFILL: '0'
   TF_DSV41_FAST_EXPERTS: gm
   TF_DSV41_FULL_CONE: '1'
+  TF_DSV41_CONE_TAPER: '1'
   TF_DSV41_PF_COPIES: '1'
   TF_DSV41_PF_DENSE: fused
   TF_DSV41_PREFILL_ATTN: fused
