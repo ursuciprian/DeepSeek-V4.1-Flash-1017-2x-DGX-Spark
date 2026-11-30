@@ -4,14 +4,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>+2.1%</h2><b>decode, code, aggregate C8</b><br><sub>169.0 → 172.6 tok/s, mean of 2 boots each, vs v1.2.2 settings</sub></td>
-    <td align="center"><h2>+2.4% / +2.6%</h2><b>decode C8, thinking-75 / prose</b><br><sub>139.8 → 143.2 and 123.6 → 126.7 tok/s</sub></td>
-    <td align="center"><h2>32 of 32</h2><b>token-identical at C1 and C8</b><br><sub>27 of 27 greedy replies, 144 of 144 agentic replies; full gate passed</sub></td>
-    <td align="center"><h2>8 of 8</h2><b>eight 124K-token prompts at once</b><br><sub>470 and 468 s; v1.2.2 settings: 474 and 467 s</sub></td>
+    <td align="center"><h2>+27.2%</h2><b>cold prefill at 32K</b><br><sub>2,038 → 2,591 tok/s (12.6 s TTFT); 4K +15.6%, 128K +16.0% vs v1.2.3</sub></td>
+    <td align="center"><h2>+10.6% / +6.5%</h2><b>decode C8, thinking-75 / code</b><br><sub>142.5 → 157.5 and 172.8 → 184.0 tok/s; prose C8 +4.4%</sub></td>
+    <td align="center"><h2>113 s</h2><b>cold boot to healthy</b><br><sub>2.75x faster than v1.2.3 (311 s) with dropcache on both Sparks</sub></td>
+    <td align="center"><h2>262K × 8</h2><b>context &amp; multi-turn cache</b><br><sub>assistant replies cached in RAM across turns (FAST_TURN_SNAP)</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.2.3 settings against v1.2.2 settings in alternating boots on my pair, 2026-11-15</sub></p>
+<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.2.4 against v1.2.3 on my pair, 2026-11-30</sub></p>
 
 <details>
 <summary><sub>Measurement details</sub></summary>
@@ -60,19 +60,15 @@ sparkrun run deepseek-v4.1-flash-1017-2x-dgx-spark --hosts <head>,<worker> \
   -e DS41_MASTER=<head CX-7 IPv4> --no-follow
 ```
 
-Upgrading from v1.2.2: the image changes and the recipe adds one line, `TF_DSV41_X3LD_MTILE_FAST: '1'`. Upgrading
-from v1.2.1: the same, plus v1.2.2's `NCCL_MAX_CTAS: '4'`. Upgrading from v1.2.0: also v1.2.1's fix for CUDA graph
-captures. Upgrading from v1.1.0: the image changes, and the recipe writes
-out the new prefix-reuse default. Upgrading from v1.0.1: build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
+Upgrading from v1.2.3: pull the `v1.2.4` image and take the updated recipe (`x3gm` 128B `LDGSTS` + CUDA `plan` + `GM_DN1`, `dense3` `SK=3` + `WIDE` + `PDL`, 32-row `mhc_cuda`, 3-launch `X3LD_FUSED`, `GROUP_WIDE`, `CONE_TAPER`, `FAST_TURN_SNAP`, and `LOAD_THREADS=8`). Upgrading from v1.2.2 or earlier: take the `v1.2.4` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
 `model:` back to `/srv/ds41/checkpoint` in your copy of the recipe.
 
 `DS41_MASTER` is the head's address on the CX-7 link. Without it the ranks meet on the head's default-route
-address, which on a Spark is often Wi-Fi. sparkrun pulls the image
-`ghcr.io/ursuciprian/ds41-tensorfold:v1.2.3` (about 11 GB to download, 25 GB unpacked) on the first
+address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
+`ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
-`sparkrun run` returns before the engine is ready. A boot takes about 5 minutes (295-300 s on four boots on my
-pair; the first boot of a new image also compiles kernels and measures a cost table). Wait for health, then
+`sparkrun run` returns before the engine is ready. A cold boot takes about 2 minutes (113 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`). Wait for health, then
 send a request:
 
 ```sh
@@ -146,6 +142,14 @@ turns off the session store and with it both kinds of reuse. Setting `TF_DSV41_P
 only the system-part snapshots. Two smaller shared caches stay on either way, the Engram row cache and the compiled
 grammar cache, so timing can still depend a little on what other clients sent. Turning the store off costs the
 agentic speedup and I have not booted that setting. A per-tenant isolation key is tracked in [#13](../../issues/13).
+
+## v1.2.4 against v1.2.3
+
+v1.2.4 updates the engine (`20b5899`, image `ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4`) and enables the GB10 CUDA kernel and prefill improvements across decode, prefill, boot, and multi-turn session caching:
+
+- **Prefill MoE (`x3gm`) & cone taper**: 128-byte aligned `LDGSTS.E.BYPASS.128` shared memory (`0x510 -> 0x400`), 3-kernel CUDA pass planner, 8-warp `GM_DN1` below 48 members/expert, and `TF_DSV41_CONE_TAPER: '1'`. Cold prefill rises to **1,392.6 tok/s at 4K (+15.6%)**, **2,462.7 tok/s at 16K**, **2,591.4 tok/s at 32K (+27.2%)**, and **2,481.3 tok/s at 128K (+16.0%)**.
+- **Decode attention (`dense3`), PDL, 32-row `mhc_cuda`, and fused MoE (`x3ld`)**: coherent `ld.global.u32` ordering after `griddepcontrol.wait` (`TF_DSV41_PDL: 'seg,single,triton'`), `SK=3` `wo_a` wave-matched split (`TF_DSV41_DENSE_V3_SK3: '1'`), 1-pass 17-32 row `dense3` (`TF_DSV41_DENSE_V3_WIDE: '1'`), 32-row single-launch `mhc_cuda` (`TF_DSV41_MHC_CUDA_ROWS: '32'`, `TF_DSV41_MHC_FIN_CTAS: '16'`), wide pick grouping (`TF_DSV41_GROUP_WIDE: '1'`), and 3-launch fused decode MoE (`TF_DSV41_X3LD_FUSED: '1'`). Aggregate C8 decode rises to **184.04 tok/s on code (+6.5%)**, **157.54 tok/s on thinking-75 (+10.6%)**, and **131.90 tok/s on prose (+4.4%)**, with C1 rising +1.2% to +2.5%.
+- **Fast turn snapshots & parallel boot**: `TF_DSV41_FAST_TURN_SNAP: '1'` caches assistant replies in RAM across multi-turn chats under the fast prefill tag, and `TF_DSV41_LOAD_THREADS: '8'` cuts cold boot from **311 s to 113 s**. Tables in [BENCHMARKS.md](BENCHMARKS.md#2026-11-30-v124-release-recipe).
 
 ## v1.2.3 against v1.2.2
 

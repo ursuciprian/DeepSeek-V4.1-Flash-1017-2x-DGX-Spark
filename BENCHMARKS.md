@@ -3,6 +3,47 @@
 Every number here comes from my two DGX Sparks. The newest results are first; the older sections follow
 unchanged. Chart data for the README: [docs/data/bench.csv](docs/data/bench.csv).
 
+## 2026-11-30: v1.2.4 release recipe
+
+What changed against v1.2.3: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4` (engine commit `20b5899`, tag `v1.2.4`, digest `sha256:1923f1c66e662f40e2f5845ee4ef1a23f4e0ed19b9c406e646e373093ea32459`), combining CUDA kernel and prefill improvements across `x3gm`, `dense3` + `PDL`, `mhc_cuda`, `x3ld`, `xgroup`, tapered cone prefill, parallel weight loading, and fast-prefill turn-end session snapshots.
+
+### Cold prefill (`PP/s`)
+
+`ds41-gate/bench.py --only-prefill`, median of 2 runs with fresh nonces (no prefix-cache hits).
+
+| Prompt tokens | v1.2.3 (`tok/s`) | v1.2.4 (`tok/s`) | v1.2.4 TTFT | Change |
+|--:|--:|--:|--:|--:|
+| 4,096 | 1,204.4 | 1,392.6 | 2.95 s | +15.6% |
+| 16,384 | — | 2,462.7 | 6.66 s | — |
+| 32,768 | 2,037.6 | 2,591.4 | 12.64 s | +27.2% (-3.44 s) |
+| 131,072 | 2,138.9 | 2,481.3 | 52.82 s | +16.0% (-8.46 s) |
+
+### Decode (`t/s`)
+
+`ds41-gate/bench.py`, `serve` sampler (`T=1.0, top_p=1.0`), 512 max tokens, median of 2 repeats against `pub123`.
+
+| Workload | C | v1.2.3 (`tok/s`) | v1.2.4 (`tok/s`) | v1.2.4 per-stream | v1.2.4 TTFT | Change |
+|---|--:|--:|--:|--:|--:|--:|
+| code | 1 | 94.55 | 96.92 | 96.73 | 0.24 s | +2.5% |
+| code | 8 | 172.83 | 184.04 | 24.39 | 0.62 s | +6.5% |
+| prose | 1 | 50.31 | 51.45 | 51.31 | 0.23 s | +2.3% |
+| prose | 8 | 126.33 | 131.90 | 17.48 | 0.43 s | +4.4% |
+| thinking-75 | 1 | 76.01 | 76.89 | 76.68 | 0.39 s | +1.2% |
+| thinking-75 | 8 | 142.49 | 157.54 | 28.00 | 0.71 s | +10.6% (+14.3%/stream) |
+
+### Boot & multi-turn session reuse
+
+- Cold boot (`dropcache` on both Sparks): `311 s -> 113 s` (`2.75x` faster).
+- Thinking switch smoke (`thinkprobe.py`): `{"disabled": 0, "enabled": 57, "default": 57}`, disabled reply `'391'` (`THINKING PASS`).
+- Multi-turn `TF_DSV41_FAST_TURN_SNAP=1`: Turn 1 (`2,622` prompt + `192` generated tokens, `4.74 s`) followed by Turn 2 (`2,829` prompt tokens + `64` generated tokens) hit `2,813` cached tokens (`+191` assistant reply tokens cached in RAM; `1.09 s` total wall).
+
+### Layer-3 GB10 kernel microbenchmarks (`dgx-01`, real `1017` weights)
+
+- `wo_a` (`dense3`, 10.49 MB, `SK3=1` + `PDL=seg,single` + `WIDE=1` vs `v1.2.3` `SK=8, PDL=0`): `R=1` cold `60.1 -> 31.1 us` (`1.93x`), `R=4` cold `57.4 -> 33.8 us` (`1.70x`), `R=16` cold `68.6 -> 43.2 us` (`1.59x`), `R=24` warm `49.1 -> 32.9 us` (`1.49x`), `R=32` warm `55.3 -> 36.6 us` (`1.51x`).
+- `mhc_cuda` (`MR=32` + `FIN_CTAS=16`, 83 boundaries/window, bitwise equal to Triton): `R=20` `45.4 -> 24.8 us` (`1.83x`, `-1.71 ms`/window), `R=24` `46.2 -> 28.4 us` (`1.63x`, `-1.48 ms`/window), `R=32` `47.1 -> 30.9 us` (`1.52x`, `-1.34 ms`/window).
+- `x3gm` prefill MoE (`128B` `LDGSTS` alignment + `GM_DN1` + CUDA `plan` vs `v1.2.3`): `R=512` `12.85 -> 10.00 ms` (`1.29x`), `R=1024` `15.09 -> 11.89 ms` (`1.27x`), `R=2048` `18.88 -> 15.61 ms` (`1.21x`), `R=2544` `32.34 -> 25.59 ms` (`1.26x`), `R=4096` `37.10 -> 30.70 ms` (`1.21x`).
+- `x3ld` fused decode MoE (`TF_DSV41_X3LD_FUSED=1`): `-12.3 us`/layer cold at `R=1` up to `-106.8 us`/layer cold at `R=24`.
+
 ## 2026-11-15: v1.2.3 release recipe
 
 What changed against v1.2.2: one recipe line, `TF_DSV41_X3LD_MTILE_FAST: '1'`, and the image
