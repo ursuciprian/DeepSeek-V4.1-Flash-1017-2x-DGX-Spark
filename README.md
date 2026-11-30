@@ -4,14 +4,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>+27.2%</h2><b>cold prefill at 32K</b><br><sub>2,038 → 2,591 tok/s (12.6 s TTFT); 4K +15.6%, 128K +16.0% vs v1.2.3</sub></td>
-    <td align="center"><h2>+10.6% / +6.5%</h2><b>decode C8, thinking-75 / code</b><br><sub>142.5 → 157.5 and 172.8 → 184.0 tok/s; prose C8 +4.4%</sub></td>
-    <td align="center"><h2>113 s</h2><b>cold boot to healthy</b><br><sub>2.75x faster than v1.2.3 (311 s) with dropcache on both Sparks</sub></td>
-    <td align="center"><h2>262K × 8</h2><b>context &amp; multi-turn cache</b><br><sub>assistant replies cached in RAM across turns (FAST_TURN_SNAP)</sub></td>
+    <td align="center"><h2>+28.9%</h2><b>cold prefill at 4K</b><br><sub>1,393 → 1,794 tok/s (2.27 s TTFT, +49.0% vs v1.2.3); 1K +19.7%, 32K 2,576 tok/s</sub></td>
+    <td align="center"><h2>183.9 / 156.0</h2><b>decode C8, code / thinking-75</b><br><sub>tok/s; prose C8 132.9 tok/s; C4/C8 TTFT -10% to -32% vs v1.2.4</sub></td>
+    <td align="center"><h2>110 s</h2><b>cold boot to healthy</b><br><sub>2.83x faster than v1.2.3 (311 s) with dropcache on both Sparks</sub></td>
+    <td align="center"><h2>4.7x</h2><b>in-piece prompt snapshots</b><br><sub>SNAP_IN_PIECE + FAST_TURN_SNAP across 262K × 8 sessions</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.2.4 against v1.2.3 on my pair, 2026-11-30</sub></p>
+<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.3.0 against v1.2.4 on my pair, 2026-12-01</sub></p>
 
 <details>
 <summary><sub>Measurement details</sub></summary>
@@ -60,15 +60,15 @@ sparkrun run deepseek-v4.1-flash-1017-2x-dgx-spark --hosts <head>,<worker> \
   -e DS41_MASTER=<head CX-7 IPv4> --no-follow
 ```
 
-Upgrading from v1.2.3: pull the `v1.2.4` image and take the updated recipe (`x3gm` 128B `LDGSTS` + CUDA `plan` + `GM_DN1`, `dense3` `SK=3` + `WIDE` + `PDL`, 32-row `mhc_cuda`, 3-launch `X3LD_FUSED`, `GROUP_WIDE`, `CONE_TAPER`, `FAST_TURN_SNAP`, and `LOAD_THREADS=8`). Upgrading from v1.2.2 or earlier: take the `v1.2.4` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
+Upgrading from v1.2.4: pull the `v1.3.0` image and take the updated recipe (`pfdense` multi-tier `BM=32/64` + single-crossing PDL below 256 rows, `x3gm` `BM=16` `(6,5)` low-row tiles, target `lm_head` `dense3` `lanes` + `WIDE=1`, adaptive `TF_DSV41_DRAFT_ROWS_ADAPT: '1'`, DSpark `mhc_cuda`, and `TF_DSV41_SNAP_IN_PIECE: '1'` + `TF_DSV41_PREFETCH_PREFIX: '1'`). Upgrading from v1.2.3 or earlier: take the `v1.3.0` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
 `model:` back to `/srv/ds41/checkpoint` in your copy of the recipe.
 
 `DS41_MASTER` is the head's address on the CX-7 link. Without it the ranks meet on the head's default-route
 address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
-`ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4` (about 11 GB to download, 25 GB unpacked) on the first
+`ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
-`sparkrun run` returns before the engine is ready. A cold boot takes about 2 minutes (113 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`). Wait for health, then
+`sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (110 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`). Wait for health, then
 send a request:
 
 ```sh
@@ -142,6 +142,14 @@ turns off the session store and with it both kinds of reuse. Setting `TF_DSV41_P
 only the system-part snapshots. Two smaller shared caches stay on either way, the Engram row cache and the compiled
 grammar cache, so timing can still depend a little on what other clients sent. Turning the store off costs the
 agentic speedup and I have not booted that setting. A per-tenant isolation key is tracked in [#13](../../issues/13).
+
+## v1.3.0 against v1.2.4
+
+v1.3.0 updates the engine (`9ff1e0e`, image `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0`) and focuses on low-context prefill (`512`–`4,096` tokens), C4/C8 time to first token, target `lm_head` / DSpark boundary cost, and non-splitting in-piece prompt snapshots:
+
+- **Low-context prefill (`pfdense`, `x3gm`, side-stream shared expert)**: multi-tier `pfdense` (`BM=32/64` at `m <= 128`, `TF_DSV41_PF_DENSE_TINY: '64'`) with single-crossing `PDL` capped at `m <= 256`, `BM=16` `(6,5)` `x3gm` tiles (`rows <= 160` in `/opt/tf-cache/gm-tune-1017.json`), and `TF_DSV41_PF_SHARED_SIDE: '256'`. Cold prefill rises to **722.6 tok/s at 512 (+11.8%)**, **933.7 tok/s at 1K (+19.7%)**, and **1,794.4 tok/s at 4K (+28.9% vs v1.2.4, +49.0% vs v1.2.3; 2.27 s TTFT)** while keeping 16K–128K within 1% (`2,576.2 tok/s` at 32K, `2,476.2 tok/s` at 128K).
+- **Target `lm_head` (`dense3` `lanes`), adaptive draft rows, DSpark `mhc_cuda`, and PDL ordering**: bit-exact `lanes`-repacked `lm_head` on `dense3` `WIDE=1` (`0 B` extra RAM, `1.44x–1.50x` faster at `M=20..32`), `TF_DSV41_DRAFT_ROWS_ADAPT: '1'` (`5` draft rows at `<=2` slots, `4` rows at `>=3` slots so C8 stays inside single-pass `32`-row `dense3` `WIDE`), out-of-place `mhc_cuda` on DSpark `R <= 12` boundaries (`1.67x–2.62x`), and coherent `pdl_wait()` ordering in `x3ld` / `mhc_cuda`. Short-prompt C4/C8 TTFT drops **10% to 32%** across `code`, `prose`, and `thinking-75`, with `prose` rising to **100.86 tok/s at C4 (+2.8%)** and **132.87 tok/s at C8 (+0.7%)**.
+- **In-piece prompt snapshots (`TF_DSV41_SNAP_IN_PIECE: '1'`) & `110 s` cold boot**: captures session and shared-prefix KV + recurrent state inside continuous prefill pieces without splitting a prompt into extra cone flushes (`4.7x` faster replay on non-16-aligned prompts: `3.85 s -> 0.82 s`), paired with `TF_DSV41_PREFETCH_PREFIX: '1'` and all 23 GB10 CUDA extensions prebuilt into `/opt/tf-cache/cuda` (`110 s` cold boot after `dropcache`). Tables in [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v130-release-recipe).
 
 ## v1.2.4 against v1.2.3
 

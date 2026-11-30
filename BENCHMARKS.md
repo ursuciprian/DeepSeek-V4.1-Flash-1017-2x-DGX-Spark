@@ -3,6 +3,55 @@
 Every number here comes from my two DGX Sparks. The newest results are first; the older sections follow
 unchanged. Chart data for the README: [docs/data/bench.csv](docs/data/bench.csv).
 
+## 2026-12-01: v1.3.0 release recipe
+
+What changed against v1.2.4: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0` (engine commit `9ff1e0e`, tag `v1.3.0`, digest `sha256:d4b7646d564a849afff102c754f915c060f55ed19787655f0699f4a67abc0a44`), adding multi-tier `pfdense` (`BM=32/64` + single-crossing PDL below 256 rows), `x3gm` `BM=16` `(6,5)` low-row tiles, `TF_DSV41_PF_SHARED_SIDE: '256'`, bit-exact `lanes`-repacked target `lm_head` on `dense3` `WIDE=1`, `TF_DSV41_DRAFT_ROWS_ADAPT: '1'`, DSpark `mhc_cuda` (`R <= 12`), coherent `pdl_wait()` ordering in `x3ld` / `mhc_cuda`, and non-splitting in-piece prompt snapshots (`TF_DSV41_SNAP_IN_PIECE: '1'`, `TF_DSV41_PREFETCH_PREFIX: '1'`). All changed `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`308/308` GPU bitwise & CUDA Graph tests passed).
+
+### Cold prefill (`PP/s`)
+
+`ds41-gate/bench.py --only-prefill`, median of 2 runs per boot across two clean boots (`v130-clean` and `rc-full`) with fresh nonces (no prefix-cache hits).
+
+| Prompt tokens | v1.2.3 (`tok/s`) | v1.2.4 (`tok/s` / TTFT) | v1.3.0 (`v130-clean` / `rc-full`) | v1.3.0 TTFT | Change vs v1.2.4 |
+|--:|--:|--:|--:|--:|--:|
+| 512 | — | 646.1 (0.78 s) | 718.4 / 722.6 | 0.69 s | +11.2% to +11.8% |
+| 1,024 | — | 780.1 (1.32 s) | 932.6 / 933.7 | 1.09 s | +19.5% to +19.7% |
+| 2,048 | — | 1,048.5 (1.95 s) | 1,026.6 / 1,020.1 | 2.00 s | -2.1% (within noise) |
+| 4,096 | 1,204.4 | 1,392.6 (2.95 s) | 1,794.4 / 1,791.2 | 2.27 s | +28.9% (+49.0% vs v1.2.3) |
+| 16,384 | — | 2,462.7 (6.66 s) | 2,423.5 / 2,436.0 | 6.73 s | -1.1% |
+| 32,768 | 2,037.6 | 2,591.4 (12.64 s) | 2,576.2 / 2,571.1 | 12.71 s | -0.6% (+26.4% vs v1.2.3) |
+| 131,072 | 2,138.9 | 2,481.3 (52.82 s) | 2,473.7 / 2,476.2 | 52.91 s | -0.2% (+15.8% vs v1.2.3) |
+
+### Decode (`t/s`)
+
+`ds41-gate/bench.py`, `serve` sampler (`T=1.0, top_p=1.0`), 512 max tokens, median of 2 repeats (`TF_DSV41_DRAFT_ROWS_ADAPT=1`).
+
+| Workload | C | v1.2.3 (`tok/s`) | v1.2.4 (`tok/s` / TTFT) | v1.3.0 (`tok/s` / per-stream / TTFT) | Change vs v1.2.4 |
+|---|--:|--:|--:|--:|---|
+| code | 1 | 94.55 | 96.92 (0.24 s) | 96.45 (96.27 / 0.24 s) | -0.5% (parity) |
+| code | 4 | 138.08 | 144.62 (0.56 s) | 142.56 (37.30 / 0.49 s) | -1.4% tok/s, -12.5% TTFT |
+| code | 8 | 172.83 | 184.04 (0.62 s) | 183.87 (24.13 / 0.50 s) | -0.1% tok/s, -19.4% TTFT |
+| prose | 1 | 50.31 | 51.45 (0.23 s) | 51.06 (50.91 / 0.22 s) | -0.8% (parity) |
+| prose | 4 | 97.46 | 98.14 (0.39 s) | 100.86 (27.53 / 0.35 s) | +2.8% tok/s, -10.3% TTFT |
+| prose | 8 | 126.33 | 131.90 (0.43 s) | 132.87 (17.70 / 0.36 s) | +0.7% tok/s, -16.3% TTFT |
+| thinking-75 | 1 | 76.01 | 76.89 (0.39 s) | 75.88 (75.69 / 0.30 s) | -1.3% tok/s, -23.1% TTFT |
+| thinking-75 | 4 | — | 119.54 (0.62 s) | 120.68 (41.07 / 0.53 s) | +1.0% tok/s, -14.5% TTFT |
+| thinking-75 | 8 | 142.49 | 157.54 (0.71 s) | 155.96 (27.70 / 0.48 s) | -1.0% tok/s, -32.4% TTFT |
+
+### Boot, memory & in-piece prompt snapshots
+
+- Cold boot (`dropcache` on both Sparks, 23/23 CUDA extensions prebuilt in `/opt/tf-cache/cuda`): `110 s` (`111 s` / `110 s` across two release-candidate boots; `2.83x` faster than `v1.2.3`'s `311 s`).
+- Post-benchmark `MemAvailable`: `8.84 GiB` on rank 0, `10.13 GiB` on rank 1 (above the `5.0 GiB` floor).
+- Thinking switch smoke (`thinkprobe.py`): `{"disabled": 0, "enabled": 57, "default": 57}`, disabled reply `'391'` (`THINKING PASS`).
+- In-piece prompt snapshot (`TF_DSV41_SNAP_IN_PIECE=1`): non-16-aligned Turn 1 prompt (`1,247` tokens, `mod 16 == 15`, `3.85 s`) replayed with `+3` tail tokens (`1,250` tokens) hit `1,232` cached tokens in `0.82 s` (`4.7x` faster without splitting Turn 1 into a second cone flush); Turn 2 (`1,390` tokens) hit `1,374` cached tokens (`+127` assistant reply tokens via `TF_DSV41_FAST_TURN_SNAP=1`).
+
+### Layer-3 / head GB10 kernel microbenchmarks (`dgx-01`, real `1017` weights)
+
+- Target `lm_head` (`dense3` `lanes` + `WIDE=1`, `0 B` extra RAM, bit-exact vs `dense3` `suh`): `M=20` `1.678 -> 1.168 ms` (`1.44x`), `M=32` `1.786 -> 1.189 ms` (`1.50x`).
+- `pfdense` multi-tier (`BM=32/64` at `m <= 128` + single-crossing PDL capped at `m <= 256`): `wo_b` `M=16..128` `1.56x / 1.45x / 1.35x / 1.20x`; `engram` `M=64..128` `1.87x / 1.54x`.
+- `x3gm` `BM=16` `(6,5)` (`rows <= 160` in `/opt/tf-cache/gm-tune-1017.json`): `R=32` `3.901 -> 3.735 ms` (`1.04x`), `R=128` `6.473 -> 6.285 ms` (`1.03x`).
+- DSpark `mhc_cuda` (`R <= 12` out-of-place): `R=1..4` `33.3 -> 12.7–19.9 us` (`1.67x–2.62x`); lowered calibrated DSpark pass cost `3.446 -> 3.380 ms`.
+- Opt-in DSpark `draft_head_q4` CUDA (`TF_DSV41_DRAFT_HEAD=q4` / `trim:32768`, `TF_DSV41_DRAFT_Q4_CUDA=1`, shipped off by default): `M=5` `1.215 -> 0.791 ms` (`1.54x`), `M=20` `1.870 -> 0.821 ms` (`2.28x`), `M=40` `2.716 -> 1.173 ms` (`2.32x`); `trim:32768` `0.440–0.617 ms` (`2.76x–4.40x`).
+
 ## 2026-11-30: v1.2.4 release recipe
 
 What changed against v1.2.3: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4` (engine commit `20b5899`, tag `v1.2.4`, digest `sha256:1923f1c66e662f40e2f5845ee4ef1a23f4e0ed19b9c406e646e373093ea32459`), combining CUDA kernel and prefill improvements across `x3gm`, `dense3` + `PDL`, `mhc_cuda`, `x3ld`, `xgroup`, tapered cone prefill, parallel weight loading, and fast-prefill turn-end session snapshots.

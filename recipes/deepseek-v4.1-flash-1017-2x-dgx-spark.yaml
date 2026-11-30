@@ -21,11 +21,11 @@
 # (in the image) uses it unless DS41_MASTER is set. On a Spark that address is often Wi-Fi, so pass the head's
 # CX-7 address with `-e DS41_MASTER=<ip>`. NCCL's RoCE v2 GID index is read from sysfs on each rank at start.
 #
-# Image: v1.2.4 (engine commit 20b5899), digest sha256:1923f1c66e662f40e2f5845ee4ef1a23f4e0ed19b9c406e646e373093ea32459
+# Image: v1.3.0 (engine commit 9ff1e0e), digest sha256:d4b7646d564a849afff102c754f915c060f55ed19787655f0699f4a67abc0a44
 description: DeepSeek-V4.1-Flash-1017 EXL3 2.9 bpw, TP=2 over two DGX Sparks, Engram rows from local NVMe
 model: /srv/ds41/checkpoint-d1
 runtime: sglang
-container: ghcr.io/ursuciprian/ds41-tensorfold:v1.2.4
+container: ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0
 
 min_nodes: 2
 max_nodes: 2
@@ -118,6 +118,7 @@ env:
   TF_DSV41_LOAD_THREADS: '8'
   TF_DSV41_GPU_SAMPLE: '1'                        # sample on the GPU for every sampler, card sampler included
   TF_DSV41_DRAFT_GRAPH_SLOTS: '8'
+  TF_DSV41_DRAFT_ROWS_ADAPT: '1'                  # 5 draft rows at <=2 slots, 4 rows at >=3 slots -> single-pass dense3 WIDE at C4/C8
   TF_DSV41_FIRST_SERIAL: '1'                      # a request's first round verifies alone: lower time to first token
   # requests
   TF_DSV41_ADMIT_HOLD_MS: '10'
@@ -129,6 +130,8 @@ env:
   # turns off both; '0' here turns off only the system-part snapshots. README "Shared servers", issue #13.
   TF_DSV41_PREFIX_SHARE: '1024'
   TF_DSV41_FAST_TURN_SNAP: '1'
+  TF_DSV41_SNAP_IN_PIECE: '1'                     # capture prompt snapshots inside continuous prefill pieces without extra cone flushes
+  TF_DSV41_PREFETCH_PREFIX: '1'
   TF_DSV41_THINKING: '1'
   TF_DSV41_DEFAULT_EFFORT: high
   TF_DSV41_GRAMMAR: '1'
@@ -146,6 +149,7 @@ env:
   TF_DSV41_DENSE_V3_WIDE: '1'
   TF_DSV41_DENSE_V3_SK3: '1'
   TF_DSV41_EXPERT_LOADS: '1'
+  TF_DSV41_EXPERT_LOADS_CFG: '8,1'
   TF_DSV41_EXPERT_MIN_K: '3'
   TF_DSV41_EXPERT_RENORM: orig
   TF_DSV41_EXPERT_TOPP: '1.0'
@@ -193,6 +197,7 @@ env:
   TF_DSV41_CONE_TAPER: '1'
   TF_DSV41_PF_COPIES: '1'
   TF_DSV41_PF_DENSE: fused
+  TF_DSV41_PF_DENSE_TINY: '64'
   TF_DSV41_PREFILL_ATTN: fused
   TF_DSV41_PREFILL_ATTN_BMQ: '32'
   TF_DSV41_PREFILL_ATTN_WARPS: '8'
@@ -202,7 +207,7 @@ env:
   TF_DSV41_PREFILL_ROUTER: gemv
   TF_DSV41_PREFILL_ROWS: '2048'
   TF_DSV41_PF_MOE_LEAN: '1'
-  TF_DSV41_PF_SHARED_SIDE: '64'
+  TF_DSV41_PF_SHARED_SIDE: '256'
   TF_DSV41_PF_ATTN_STREAMS: '128'
 
 command: |
