@@ -21,11 +21,11 @@
 # (in the image) uses it unless DS41_MASTER is set. On a Spark that address is often Wi-Fi, so pass the head's
 # CX-7 address with `-e DS41_MASTER=<ip>`. NCCL's RoCE v2 GID index is read from sysfs on each rank at start.
 #
-# Image: v1.4.0 (engine commit 695bc91), digest sha256:ad868733b22b04f4376d205e384410912ea6fe3ce88b1bd339a651181a0b83b1
+# Image: v1.5.0 (engine commit b377dbb), digest sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e
 description: DeepSeek-V4.1-Flash-1017 EXL3 2.9 bpw, TP=2 over two DGX Sparks, Engram rows from local NVMe
 model: /srv/ds41/checkpoint-d1
 runtime: sglang
-container: ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0
+container: ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0
 
 min_nodes: 2
 max_nodes: 2
@@ -138,6 +138,7 @@ env:
   TF_DSV41_PREFIX_SHARE: '1024'
   TF_DSV41_FAST_TURN_SNAP: '1'
   TF_DSV41_SNAP_IN_PIECE: '1'                     # capture prompt snapshots inside continuous prefill pieces without extra cone flushes
+  TF_DSV41_SNAP_ASYNC: '1'                        # non-blocking D2H prompt snapshots into reusable pinned host buffers
   TF_DSV41_PREFETCH_PREFIX: '1'
   TF_DSV41_THINKING: '1'
   TF_DSV41_DEFAULT_EFFORT: high
@@ -217,6 +218,7 @@ env:
   TF_DSV41_PREFILL_ROWS: '2048'
   TF_DSV41_PF_MOE_LEAN: '1'
   TF_DSV41_PF_SHARED_SIDE: '256'
+  TF_DSV41_PF_INDEX_SPLIT: '256'                  # split replicated indexer selection across TP ranks on windows >= 256 rows
   TF_DSV41_PF_ATTN_STREAMS: '128'
 
 command: |

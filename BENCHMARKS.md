@@ -3,6 +3,54 @@
 Every number here comes from my two DGX Sparks. The newest results are first; the older sections follow
 unchanged. Chart data for the README: [docs/data/bench.csv](docs/data/bench.csv).
 
+## 2026-12-01: v1.5.0 release recipe
+
+What changed against v1.4.0: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0` (engine commit `b377dbb`, tag `v1.5.0`, digest `sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e`), adding:
+
+- **Programmatic Dependent Launch (PDL) chains & decode kernels**: `router_gemv` PDL tail (`R <= 16` under `PDL=experts`), `mhc_cuda` `site1`/`site2` PDL wait + `finish` `launch_dependents`, `draft_head_q4` PDL across `dh_rot_kernel -> dh_gemv_kernel -> dh_topk_split_kernel` with persistent `xh` and split scratch, `x3ld` compacted active work-tile dispatch unlocking `(8, 12)` DSpark widths for `R > 16` in `routed_fused`, and `csa2/attn_cuda` async `cp8` overlap + direct shared-memory SWA merge (`!has_comp`, `-2.2` to `-3.2 us/layer`) + `topk_cuda` `nvis` bound / `index.scores` `FILL_PAD` skip.
+- **Smem-staged split-N `draft_head_q4` top-K (`dh_topk_split_kernel`)**: 1 DRAM read per logit column for `N <= 131,072` (`SLICE_MAX=8192`, `NS <= 16`) with exact tie-breaking (`3.6–4.4x` faster than `dspark.candidates` at `R = 4..24` on GB10).
+- **TP=2 replicated indexer split (`TF_DSV41_PF_INDEX_SPLIT: '256'`), async snapshots (`TF_DSV41_SNAP_ASYNC: '1'`), and persistent Engram reader pool**: splits prefill indexer scoring & selection across TP ranks on windows `>= 256` rows (with tapered-cone candidate gather/slice compatibility), performs prompt/DSpark D2H snapshots asynchronously into reusable pinned host buffers, replaces per-call `pthread_create` in `engram_native` with a concurrent persistent thread pool (`PF_MAX_JOBS=8`), and adds opt-in `TF_DSV41_DEPTH_JOINT_RATIO`.
+
+All `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`484/484` CPU+GPU pytest cases and `6/6` `TRITON_INTERPRET=1` tests passed; `32/32 match 1.000` exactness vs `v1.4.0` serial and `C8 == C1`).
+
+### Decode (`t/s`)
+
+`ds41-gate/bench.py`, `serve` sampler (`T=1.0, top_p=1.0`) and server-default `base` sampler (`T=1.0, top_p=0.95`), 512 max tokens, median of 2 repeats.
+
+| Workload | C | v1.4.0 `serve` (`tok/s` / TTFT) | v1.5.0 `serve` (`tok/s` / stream / TTFT) | v1.4.0 `base` (`tok/s`) | v1.5.0 `base` `top_p=0.95` (`tok/s` / TTFT) | Change (`serve` / `base` vs v1.4.0) |
+|---|--:|--:|--:|--:|--:|---|
+| code | 1 | 97.06 (0.42 s) | **97.25** (97.06 / **0.18 s**) | 96.78 | **96.48** (96.29 / 0.18 s) | +0.2% (**-57% TTFT**) / -0.3% |
+| code | 4 | 141.30 (0.47 s) | **142.32** (36.55 / 0.49 s) | 141.68 | **143.82** (38.00 / 0.33 s) | **+0.7%** / **+1.5%** |
+| code | 8 | 181.69 (0.58 s) | **181.69** (23.39 / **0.48 s**) | 180.34 | **182.35** (23.86 / 0.46 s) | parity / **+1.1%** |
+| prose | 1 | 52.37 (0.22 s) | **52.70** (52.59 / **0.18 s**) | 52.02 | **52.09** (51.97 / **0.15 s**) | **+0.6%** / +0.1% |
+| prose | 4 | 103.48 (0.32 s) | **103.11** (27.24 / 0.35 s) | 103.49 | **103.75** (27.90 / 0.25 s) | -0.4% / +0.3% |
+| prose | 8 | 134.26 (0.35 s) | **136.32** (18.57 / 0.35 s) | 134.66 | **136.36** (18.08 / 0.35 s) | **+1.5%** / **+1.3%** |
+| thinking-75 | 1 | 79.33 (0.29 s) | **80.21** (80.04 / 0.33 s) | — | — | **+1.1%** |
+| thinking-75 | 4 | 126.00 (0.51 s) | **127.74** (42.24 / 0.48 s) | — | — | **+1.4%** |
+| thinking-75 | 8 | 159.21 (0.46 s) | **160.51** (27.32 / 0.46 s) | — | — | **+0.8%** |
+
+### Cold prefill (`PP/s`)
+
+`ds41-gate/bench.py --only-prefill`, median of 3 runs with fresh nonces (no prefix-cache hits).
+
+| Prompt tokens | v1.3.1 `pub131` (`tok/s`) | v1.4.0 (`tok/s` / TTFT) | v1.5.0 (`tok/s`) | v1.5.0 TTFT | Change vs v1.4.0 |
+|--:|--:|--:|--:|--:|---|
+| 512 | 745.4 | 704.3 (0.73 s) | **848.9** | **0.61 s** | **+20.5%** |
+| 1,024 | 1,045.8 | 1,060.0 (0.94 s) | **1,121.7** | **0.89 s** | **+5.8%** |
+| 2,048 | 1,343.3 | 1,392.4 (1.48 s) | **1,409.9** | **1.44 s** | **+1.3%** |
+| 4,096 | 1,820.1 | **1,826.3** (2.25 s) | 1,676.6 | 2.43 s | -8.2% median (repeat 3: `1,899.2` / `2.16 s`) |
+| 16,384 | 2,419.6 | **2,423.4** (6.73 s) | 2,392.5 | 6.85 s | -1.3% (within noise; repeat 3: `2,496.8`) |
+| 32,768 | 2,574.0 | 2,555.1 (12.81 s) | **2,582.3** | **12.70 s** | **+1.1%** |
+| 131,072 | 2,485.7 | 2,452.3 (53.46 s) | **2,597.7** | **50.46 s** | **+5.9%** (`-3.00 s` TTFT) |
+
+### Calibrated verify curve, `spec_draft` reuse, boot & memory
+
+- **Calibrated verify / DSpark table (`calib-9d3babe06f353d84b7aa.json`)**: `draft 3.01 ms`, `slot 2.48 ms`, raw `verify 1/2/4/6/8/16/24/32 rows`: **`22.0, 26.9, 36.1, 43.2, 50.4, 79.4, 94.9, 114.1 ms`**.
+- **Speculative DSpark reuse (`/health` `spec_draft`)**: `serve` matrix (`37,522` completion tokens): **`4,677 / 4,749` used (`98.48%`, `72` dropped)**; `base` matrix (`24,753` completion tokens, `TF_DSV41_SPEC_NUCLEUS: '1'`): **`2,564 / 2,591` used (`98.96%`, `26` dropped)**; cumulative across both suites **`7,241 / 7,340` (`98.65%`)**.
+- **Cold boot (`dropcache` on both Sparks, 23/23 CUDA extensions prebuilt)**: `113 s` total (`88 s` post-launch).
+- **Post-benchmark `MemAvailable`**: `7.68 GiB` on rank 0 (`dgx-01`), `9.11 GiB` on rank 1 (`dgx-02`).
+- **Thinking switch & exactness**: `{"disabled": 0, "enabled": 58, "default": 58}`, disabled reply `'391'` (`THINKING PASS`); `32/32 match 1.000` (`v1.5.0` vs `v1.4.0` serial, and `v1.5.0 C8` vs `C1`).
+
 ## 2026-12-01: v1.4.0 release recipe
 
 What changed against v1.3.1: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0` (engine commit `695bc91`, tag `v1.4.0`, digest `sha256:ad868733b22b04f4376d205e384410912ea6fe3ce88b1bd339a651181a0b83b1`), adding:
