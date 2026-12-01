@@ -10,7 +10,7 @@ produced path is hallucinated (not present anywhere in the transcript).
   fidelity_probe.py --base http://host:8000 --model m --depths 8000,32000 --out fid.json
   fidelity_probe.py --selftest
 """
-import argparse, json, random, re, sys
+import argparse, io, json, random, re, sys, urllib.error
 
 import common
 from concurrent.futures import ThreadPoolExecutor
@@ -135,6 +135,20 @@ def score_trial(target_path, other_paths, message):
     return score_command(target_path, other_paths, cmd)
 
 
+def format_error(ex):
+    if isinstance(ex, urllib.error.HTTPError):
+        try:
+            raw = ex.read()
+            body = (raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)).strip()
+        except Exception:
+            body = ""
+        cat = "refused" if ex.code in (429, 503) or "admission refused" in body.lower() else "no_call"
+        tag = "REFUSED" if cat == "refused" else "ERROR"
+        detail = f"HTTP {ex.code}: {body[:400]}" if body else f"HTTP {ex.code}: {str(ex)[:150]}"
+        return cat, ex.code, body[:400], f"{tag} {detail}"
+    return "no_call", None, "", f"ERROR {type(ex).__name__}: {str(ex)[:150]}"
+
+
 def ask(base, model, messages, temperature, max_tokens, thinking, timeout, seed=0):
     r = common.chat(base, model, messages, max_tokens=max_tokens, tools=TOOLS, tool_choice="auto", seed=seed,
                     sampler={"temperature": temperature, "top_p": 1.0, "top_k": 0}, thinking=thinking, timeout=timeout)
@@ -156,10 +170,16 @@ def run_depth(base, model, depth, k, trials, seed, chars_per_token, temperature,
         try:
             message, usage, ttft, dt = ask(base, model, conv, temperature, max_tokens, thinking == "on", timeout, seed=trial)
         except Exception as ex:
-            return {"target": t["id"], "path": t["path"], "cat": "no_call", "dist": None,
-                    "hallucinated": False, "cmd": f"ERROR {type(ex).__name__}: {str(ex)[:150]}",
-                    "prompt_tokens": None, "ttft": None, "dt": None}
+            cat, status, body, msg = format_error(ex)
+            rec = {"target": t["id"], "path": t["path"], "cat": cat, "dist": None,
+                   "hallucinated": False, "cmd": msg,
+                   "prompt_tokens": None, "ttft": None, "dt": None}
+            if status is not None:
+                rec["status"] = status
+                rec["error_body"] = body
+            return rec
         cat, dist, hall, cmd = score_trial(t["path"], all_paths, message)
+        status = body = None
         if cat == "explore":
             listing = "\n".join(sorted(p.rsplit("/", 1)[1] for p in all_paths if p.startswith(cmd.rstrip("/") + "/")))
             conv2 = conv + [dict(role="assistant", content=message.get("content"), tool_calls=message["tool_calls"]),
@@ -170,23 +190,33 @@ def run_depth(base, model, depth, k, trials, seed, chars_per_token, temperature,
                 cat, dist, hall, cmd = score_trial(t["path"], all_paths, message)
                 ttft, dt = ttft, dt + dt2
             except Exception as ex:
-                cmd = f"FOLLOWUP ERROR {type(ex).__name__}: {str(ex)[:120]}"
-        return {"target": t["id"], "path": t["path"], "cat": cat, "dist": dist, "hallucinated": hall,
-                "cmd": cmd, "prompt_tokens": usage.get("prompt_tokens"), "ttft": ttft, "dt": dt}
+                fcat, status, body, msg = format_error(ex)
+                if fcat == "refused":
+                    cat, dist, hall = "refused", None, False
+                cmd = f"FOLLOWUP {msg}"
+        rec = {"target": t["id"], "path": t["path"], "cat": cat, "dist": dist, "hallucinated": hall,
+               "cmd": cmd, "prompt_tokens": usage.get("prompt_tokens"), "ttft": ttft, "dt": dt}
+        if status is not None:
+            rec["status"] = status
+            rec["error_body"] = body
+        return rec
 
     with ThreadPoolExecutor(max_workers=concurrency) as ex:
         results = list(ex.map(one, jobs))
 
-    counts = {"exact": 0, "near": 0, "wrong": 0, "explore": 0, "no_call": 0}
+    counts = {"exact": 0, "near": 0, "wrong": 0, "explore": 0, "no_call": 0, "refused": 0}
     for r in results:
         counts[r["cat"]] += 1
+    refusals = [{"target": r["target"], "status": r.get("status"), "error_body": r.get("error_body", "")}
+                for r in results if r["cat"] == "refused"]
     denom = counts["exact"] + counts["near"]
     typo_rate = counts["near"] / denom if denom else 0.0
     ttfts = [r["ttft"] for r in results if r["ttft"] is not None]
     dts = [r["dt"] for r in results if r["dt"] is not None]
     toks = [r["prompt_tokens"] for r in results if r["prompt_tokens"]]
     actual = max(toks) if toks else 0
-    return {"depth": depth, "actual_prompt_tokens": actual, "counts": counts, "typo_rate": typo_rate,
+    return {"depth": depth, "actual_prompt_tokens": actual, "counts": counts, "refusals": refusals,
+            "typo_rate": typo_rate,
             "mean_ttft": sum(ttfts) / len(ttfts) if ttfts else None,
             "mean_latency": sum(dts) / len(dts) if dts else None, "results": results}
 
@@ -205,6 +235,10 @@ def selftest():
     assert cat3 == "wrong" and hall3
     assert score_command(a, others, "ls -la " + a.rsplit("/", 1)[0])[0] == "explore"
     assert score_trial(a, others, {"tool_calls": []})[0] == "no_call"
+    err503 = urllib.error.HTTPError("http://localhost:8888/v1/chat/completions", 503, "Service Unavailable", {},
+                                    io.BytesIO(b'{"error":{"message":"admission refused: r0 4.49 GiB < 4.55 GiB"}}'))
+    rcat, rcode, rbody, rmsg = format_error(err503)
+    assert rcat == "refused" and rcode == 503 and "admission refused" in rbody and rmsg.startswith("REFUSED HTTP 503:")
     print("selftest OK")
 
 
@@ -234,8 +268,11 @@ def main():
                        a.max_tokens, a.thinking, a.concurrency, a.timeout)
         c = r["counts"]
         print(f"depth {depth:>7} | actual_tokens {r['actual_prompt_tokens']:>7} | "
-              f"exact {c['exact']:>3} near {c['near']:>3} wrong {c['wrong']:>3} explore {c['explore']:>3} no_call {c['no_call']:>3} | "
+              f"exact {c['exact']:>3} near {c['near']:>3} wrong {c['wrong']:>3} explore {c['explore']:>3} "
+              f"no_call {c['no_call']:>3} refused {c['refused']:>3} | "
               f"typo_rate {r['typo_rate']:.2f} | ttft {r['mean_ttft'] or 0:6.2f}s | lat {r['mean_latency'] or 0:6.1f}s", flush=True)
+        for ref in r.get("refusals") or []:
+            print(f"  refused {ref['target']} (HTTP {ref['status']}): {ref['error_body']}", flush=True)
         summary.append(r)
     json.dump({"args": vars(a), "depths": summary}, open(a.out, "w"), indent=1)
 

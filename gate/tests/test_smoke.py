@@ -12,11 +12,13 @@ import bench  # noqa: E402
 import common  # noqa: E402
 import exactness  # noqa: E402
 import fake_server  # noqa: E402
+import fidelity_probe  # noqa: E402
 import gate  # noqa: E402
 
 
 def main():
     t0 = time.monotonic()
+    fidelity_probe.selftest()
     assert gate.parse_hardmode("  ● TC-45  tool_choice=required Compliance  ✅ PASS  2/2\n│    Quality:        90/100") \
         == {"quality": 90, "tc45": "PASS"}
     _, ref = fake_server.serve()
@@ -68,6 +70,24 @@ def main():
     a2 = json.load(open(p("a2.json")))
     assert a2["draft_log_per_position"] == {"0": 0.5, "1": 0.5, "2": 0.0} and a2["request_log"]["tokens_per_round"] == 2
     assert exactness.kl_topk([[1, -0.1], [2, -2.5]], [[1, -0.1], [2, -2.5]]) < 1e-12
+    # HTTP 503 admission refusals must be reported with their error body (not folded into no_call) and fail the gate
+    import io, unittest.mock, urllib.error
+    real_ask = fidelity_probe.ask
+    calls = {"n": 0}
+    def ask_one_refused(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError("http://127.0.0.1/v1/chat/completions", 503, "Service Unavailable", {},
+                                         io.BytesIO(b'{"error":{"message":"admission refused: r0 4.49 GiB < 4.55 GiB"}}'))
+        return real_ask(*args, **kwargs)
+    with unittest.mock.patch.object(fidelity_probe, "ask", side_effect=ask_one_refused):
+        rc503 = gate.main(["--base", ref, *m, "--only", "fidelity", "--depths", "248000", "--fid-trials", "4",
+                           "--chars-per-token", "0.05", "--out", p("g503.json")])
+    g503 = json.load(open(p("g503.json")))["probes"]["fidelity"]
+    assert rc503 == 1 and g503["pass"] is False
+    d503 = g503["depths"][0]
+    assert d503["counts"]["exact"] == 19 and d503["counts"]["refused"] == 1 and d503["counts"]["no_call"] == 0
+    assert "admission refused" in d503["refusals"][0]["error_body"]
     print(f"smoke OK in {time.monotonic() - t0:.1f}s (seeds seen: {len(seeds)})")
 
 

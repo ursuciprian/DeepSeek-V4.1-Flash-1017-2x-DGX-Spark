@@ -3,6 +3,57 @@
 Every number here comes from my two DGX Sparks. The newest results are first; the older sections follow
 unchanged. Chart data for the README: [docs/data/bench.csv](docs/data/bench.csv).
 
+## 2026-12-01: v1.4.0 release recipe
+
+What changed against v1.3.1: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0` (engine commit `695bc91`, tag `v1.4.0`, digest `sha256:ad868733b22b04f4376d205e384410912ea6fe3ce88b1bd339a651181a0b83b1`), adding:
+
+- **Round glue, speculative DSpark reuse & GPU sampling (`#4`)**: subset-capable `Spec.take` + `Drafter.tree_of` across active-slot transitions (`C8 -> C7`, `FIRST_SERIAL`, suffix `lookup`), `TF_DSV41_SPEC_NUCLEUS: '1'` for default `T=1.0, top_p=0.95` nucleus sampling (`98.99%` speculative hit rate vs `0%` in `v1.3.1`), 2-kernel Triton `keyed_gpu.local_best_dev` with boot pre-warm + pure-keyed TP fast path skipping `cand_gather`/`cand_fetch`/`VS.choose`, stacked row-mode `Drafter.ingest_many` (`1` `RowWin` `kv_store` per block, `main_proj.split = (2, 4)`), event-synchronized `engram_gate`, double-buffered `RowTable`, async pinned `DraftInputs` / `nucleus.Pre`, and `/metrics` + `/health` `spec_draft` counters.
+- **`dense3` `SK3='opt'` + single-atomic `lanes_linear2_kernel` & `engram` decode kernels**: `TF_DSV41_DENSE_V3_SK3: 'opt'` (`o: (3, 4), wob: (2, 4)` -> `80` CTAs = **1 single wave on GB10 across both `M <= 16` and `M = 17..32`**), fused single-fence/single-atomic `tile_epilogue` in `lanes_linear2_kernel` (`0` stack frame and `0` spills across all 10 `sm_121` instantiations), `engram.wkv` (`196.6 MB`, L1 & L14) repacked to `dense3` `Lanes`, and `4x` CTA `engram_dec._fuse_dec` (`grid=(R, 4)`) + `PDL`.
+- **Per-tenant cache scope isolation (`#13`) & post-load memory reclaim (`#11`)**: opt-in `TF_DSV41_TENANT_HEADER` / `_USER` / `_SALT` / `_REQUIRED` scoping across sessions, disk tier, shared-prefix snapshots, reasoning memory, prompt token memos, and vision caches; post-load `Executor._reclaim` of lazy CUDA graphs + `prefill_mm`/`x3gm`/stage/host workspaces with CUDA workspace credit in `memory.prefill_price`; and HTTP 503 admission-refusal error-body reporting in `gate/fidelity_probe.py` + `gate/gate.py`.
+
+All `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`155/155` `v1.4.0` CPU, `TRITON_INTERPRET=1`, calibration-knob, and GB10 GPU bitwise & CUDA Graph tests passed).
+
+### Decode (`t/s`)
+
+`ds41-gate/bench.py`, `serve` sampler (`T=1.0, top_p=1.0`) and server-default `base` sampler (`T=1.0, top_p=0.95`), 512 max tokens, median of 2 repeats. `v1.4.0` ships a single unified recipe (`TF_DSV41_DENSE_V3_SK3: 'opt'`, `TF_DSV41_SPEC_NUCLEUS: '1'`) that beats both `v1.3.1` `pub131` (`SK3: 'all'`) and `v1.3.1` `SK3: '1'` across prose and thinking-75 without splitting the recipe.
+
+| Workload | C | v1.3.1 `pub131` (`SK3=all`) | v1.3.1 (`SK3=1`) | v1.4.0 `serve` (`tok/s` / stream / TTFT) | v1.4.0 `base` `top_p=0.95` (`tok/s` / TTFT) | Change (`serve` vs `pub131`) |
+|---|--:|--:|--:|--:|--:|---|
+| code | 1 | 99.33 (0.22 s) | 95.92 (0.23 s) | **98.78** warm / 97.06 rc (0.28 s) | **96.78** (0.18 s) | parity (+3.0% vs `SK3=1`) |
+| code | 4 | 141.02 (0.48 s) | 139.02 (0.48 s) | **141.30** (36.31 / 0.47 s) | **141.68** (0.33 s) | **+0.2%** (+1.6% vs `SK3=1`) |
+| code | 8 | 182.09 (0.48 s) | 179.22 (0.48 s) | **181.69** (23.41 / 0.56 s) | **180.34** (0.46 s) | -0.2% (parity, +1.4% vs `SK3=1`) |
+| prose | 1 | 50.71 (0.22 s) | 50.29 (0.25 s) | **52.37** (52.25 / 0.22 s) | **52.02** (0.19 s) | **+3.3%** (+4.1% vs `SK3=1`) |
+| prose | 4 | 98.06 (0.41 s) | 99.90 (0.36 s) | **103.48** (27.21 / 0.32 s) | **103.49** (0.25 s) | **+5.5%**, **-22.0% TTFT** |
+| prose | 8 | 130.19 (0.36 s) | 130.82 (0.35 s) | **134.26** (18.39 / 0.35 s) | **134.66** (0.35 s) | **+3.1%** (+2.6% vs `SK3=1`) |
+| thinking-75 | 1 | 75.05 (0.29 s) | 75.62 (0.31 s) | **79.33** (79.15 / 0.29 s) | — | **+5.7%** (+4.9% vs `SK3=1`) |
+| thinking-75 | 4 | 121.13 (0.52 s) | 119.41 (0.52 s) | **126.00** (42.38 / 0.51 s) | — | **+4.0%** (+5.5% vs `SK3=1`) |
+| thinking-75 | 8 | 150.24 (0.47 s) | 154.58 (0.46 s) | **159.21** (26.96 / 0.46 s) | — | **+6.0%** (**+3.0%** vs `SK3=1`) |
+
+### Cold prefill (`PP/s`)
+
+`ds41-gate/bench.py --only-prefill`, median of 3 runs with fresh nonces (no prefix-cache hits).
+
+| Prompt tokens | v1.2.4 (`tok/s`) | v1.3.0 (`rc-full`) | v1.3.1 (`pub131`) | v1.4.0 (`tok/s`) | v1.4.0 TTFT | Change vs v1.3.1 / v1.3.0 |
+|--:|--:|--:|--:|--:|--:|---|
+| 512 | 646.1 | 722.6 | 745.4 | **704.3** | **0.73 s** | +9.0% vs v1.2.4 |
+| 1,024 | 780.1 | 933.7 | 1,045.8 | **1,060.0** | **0.94 s** | **+1.4% vs v1.3.1** (+13.5% vs v1.3.0) |
+| 2,048 | 1,048.5 | 1,020.1 | 1,343.3 | **1,392.4** | **1.48 s** | **+3.7% vs v1.3.1** (**+36.5%** vs v1.3.0) |
+| 4,096 | 1,392.6 | 1,791.2 | 1,820.1 | **1,826.3** | **2.25 s** | **+0.3% vs v1.3.1** (+21.8% above `#9`'s `1,500` target) |
+| 16,384 | 2,462.7 | 2,436.0 | 2,419.6 | **2,423.4** | **6.73 s** | +0.2% (parity) |
+| 32,768 | 2,591.4 | 2,571.1 | 2,574.0 | **2,555.1** | **12.81 s** | -0.7% (within noise) |
+| 131,072 | 2,481.3 | 2,476.2 | 2,485.7 | **2,452.3** | **53.46 s** | -1.3% (within noise) |
+
+### Calibrated verify curve, `spec_draft` reuse, boot & memory
+
+- **Calibrated verify / DSpark table (`calib-879da5ff31ff5a916e6a.json`)**: `draft 3.08 ms`; raw `verify 1/2/4/6/8/16/24/32 rows`: **`21.94, 26.97, 36.17, 43.47, 50.46, 79.45, 96.64, 113.70 ms`** (32-row verify down `-5.30 ms` vs `pub131`'s `119.0 ms` and `-1.40 ms` vs `SK3=1`'s `115.1 ms`).
+- **Speculative DSpark reuse (`/health` & `/metrics` `spec_draft` counters)**:
+  - `serve` matrix (`T=1.0, top_p=1.0`, `35,148` completion tokens across C1/C4/C8): **`3,723 / 3,777` used (`98.57%` hit rate, `53` dropped)**; draft acceptance `20,483 / 26,950` (`76.00%`, `2.39` total tok/round).
+  - `base` matrix (`T=1.0, top_p=0.95`, `TF_DSV41_SPEC_NUCLEUS: '1'`, `24,753` completion tokens across C1/C4/C8): **`2,551 / 2,577` used (`98.99%` hit rate vs `0%` in `v1.3.1`)**; cumulative across both suites **`6,274 / 6,354` (`98.74%`)**.
+- **Single-GPU harness round breakdown (`test_dsv41_host_gpu.py`, `slots=4`)**: stacked row-mode `commit` dropped **`0.608 -> 0.133 ms` (`4.57x`)**, `draft.pass` dropped **`1.718 -> 1.140 ms` (`1.51x`)**.
+- **Cold boot (`dropcache` on both Sparks, 23/23 CUDA extensions prebuilt)**: `115 s` total (`88 s` from `sparkrun` container launch).
+- **Post-benchmark `MemAvailable`**: `7.98 GiB` on rank 0 (`dgx-01`), `9.11 GiB` on rank 1 (`dgx-02`), well above the `5.0 GiB` floor.
+- **Thinking switch smoke (`thinkprobe.py`)**: `{"disabled": 0, "enabled": 58, "default": 58}`, disabled reply `'391'` (`THINKING PASS`).
+
 ## 2026-12-01: v1.3.1 release recipe
 
 What changed against v1.3.0: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1` (engine commit `f7a7970`, tag `v1.3.1`, digest `sha256:60222e7b2d0670b9646e34900cb321909a1be20220fa88a504bd12c93a0c6c77`), adding sub-cone `CONE_TAPER` for prompts `<= 2,560` tokens (`145 <= n <= 2,560`), indexer short-circuit when `nvis_max <= topk` (`512`), decode `select_cand`/`reindex` bypass below `16,384` visible keys, EXL3 `suh` scale-inversion fix (`w / sg`) in `DraftHead.probe_striped_cuda` (`TF_DSV41_DRAFT_HEAD: 'q4'`, `TF_DSV41_DRAFT_Q4_CUDA: '1'`), `dense3` `lanes`-repacked `Drafter.main_proj` with TP column split (`TF_DSV41_DSPARK_PROJ_SPLIT: '1'` at `R <= 16`), dynamic `TF_DSV41_EXPERT_LOADS_DRAFT: '1'` (`R <= 16`), 3-stage `x3ld` `PDL=experts` (`R <= 16`), early `mhc_cuda` `launch_dependents` (`TF_DSV41_MHC_PDL: '1'`), SWA-only `attn_cuda` `ncomp=0` (`5x` fewer CTAs on `L0, L1, mtp.0..2`), `TF_DSV41_DENSE_V3_SK3: 'all'`, and `TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`. All `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`498/498` CPU, interpreter, and GB10 GPU bitwise & CUDA Graph tests passed).

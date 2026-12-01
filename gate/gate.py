@@ -136,12 +136,16 @@ def p_fidelity(a):
                                      8192, "on", 1, a.timeout)
         n = sum(r["counts"].values())
         need = n if depth <= 64000 else n - n // 20               # 20/20, or 19/20 at 128K and the 256K rung
-        good = r["counts"]["exact"] >= need
+        refusals = r.get("refusals") or []
+        good = r["counts"]["exact"] >= need and r["counts"].get("refused", 0) == 0
         ok &= good
         if r["actual_prompt_tokens"]:                              # recalibrate chars/token for the next rung
             cpt *= depth / r["actual_prompt_tokens"]               # more tokens than asked: fewer chars a token
-        out.append({"depth": depth, "actual": r["actual_prompt_tokens"], "counts": r["counts"], "need": need,
-                    "pass": good})
+        entry = {"depth": depth, "actual": r["actual_prompt_tokens"], "counts": r["counts"], "need": need,
+                 "pass": good}
+        if refusals:
+            entry["refusals"] = refusals
+        out.append(entry)
         keep("fidelity", *[x["cmd"] for x in r["results"]])
     return {"pass": ok, "depths": out}
 

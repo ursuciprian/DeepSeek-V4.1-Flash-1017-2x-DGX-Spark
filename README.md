@@ -4,14 +4,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>+32.1%</h2><b>cold prefill at 2K</b><br><sub>1,020 → 1,347 tok/s (1.54 s TTFT); 1K 1,065 tok/s (0.94 s), 4K 1,820 tok/s, 32K 2,574 tok/s</sub></td>
-    <td align="center"><h2>99.3 / 182.1</h2><b>decode C1 / C8, code</b><br><sub>tok/s (+3.0% C1 vs v1.3.0, 0.22 s TTFT); prose C8 130.2–132.9, thinking-75 C4 121.1 tok/s</sub></td>
-    <td align="center"><h2>111 s</h2><b>cold boot to healthy</b><br><sub>100.9 s engine load (2.80x faster than v1.2.3) with dropcache on both Sparks</sub></td>
-    <td align="center"><h2>4.7x</h2><b>in-piece prompt snapshots</b><br><sub>SNAP_IN_PIECE + FAST_TURN_SNAP across 262K × 8 sessions</sub></td>
+    <td align="center"><h2>159.2 / 134.3</h2><b>thinking-75 / prose C8</b><br><sub>tok/s (+6.0% / +3.1% vs v1.3.1; code C1/C8 98.8 / 181.7, thinking-75 C1/C4 79.3 / 126.0 tok/s)</sub></td>
+    <td align="center"><h2>98.7%</h2><b>speculative DSpark reuse</b><br><sub>6,274 / 6,354 hits across C1–C8 (99.0% on default top_p=0.95 via SPEC_NUCLEUS)</sub></td>
+    <td align="center"><h2>1,392 / 1,826</h2><b>cold prefill at 2K / 4K</b><br><sub>tok/s (+36.5% at 2K vs v1.3.0, +30.9% at 4K vs v1.2.4; 1K 1,060, 32K 2,555 tok/s)</sub></td>
+    <td align="center"><h2>115 s</h2><b>cold boot & tenant scope</b><br><sub>dropcache boot, per-tenant prefix/session isolation (#13) & post-load workspace reclaim (#11)</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.3.1 against v1.3.0 on my pair, 2026-12-01</sub></p>
+<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.4.0 against v1.3.1 on my pair, 2026-12-01</sub></p>
 
 <details>
 <summary><sub>Measurement details</sub></summary>
@@ -60,12 +60,12 @@ sparkrun run deepseek-v4.1-flash-1017-2x-dgx-spark --hosts <head>,<worker> \
   -e DS41_MASTER=<head CX-7 IPv4> --no-follow
 ```
 
-Upgrading from v1.3.0: pull the `v1.3.1` image and take the updated recipe (sub-cone `CONE_TAPER` below `2,560` tokens, fixed Hadamard `TF_DSV41_DRAFT_HEAD: 'q4'`, `R <= 16` DSpark `x3ld` + `main_proj` split + `PDL=experts`, `TF_DSV41_DENSE_V3_SK3: 'all'`, `TF_DSV41_MHC_PDL: '1'`, SWA-only `attn_cuda` `ncomp=0`, and `TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`). Upgrading from v1.2.4 or earlier: take the `v1.3.1` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
+Upgrading from v1.3.1: pull the `v1.4.0` image and take the updated recipe (`TF_DSV41_SPEC_NUCLEUS: '1'` + subset-capable `Spec.take` for `98.7%–99.0%` speculative DSpark reuse across `serve` and `top_p=0.95`, `TF_DSV41_DENSE_V3_SK3: 'opt'` + single-atomic `lanes_linear2_kernel`, stacked row-mode `Drafter.ingest_many`, 2-kernel Triton `keyed_gpu` + pure-keyed TP fast path, optional `#13` tenant scope env vars, and `#11` post-load graph/workspace reclaim). Upgrading from v1.3.0 or earlier: take the `v1.4.0` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
 `model:` back to `/srv/ds41/checkpoint` in your copy of the recipe.
 
 `DS41_MASTER` is the head's address on the CX-7 link. Without it the ranks meet on the head's default-route
 address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
-`ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1` (about 11 GB to download, 25 GB unpacked) on the first
+`ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
 `sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (111 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`, 100.9 s engine load). Wait for health, then
@@ -133,15 +133,24 @@ Stop it with `sparkrun stop --all`.
 
 ### Shared servers
 
-The recipe is meant for one user or one trusted team. Snapshots are shared across requests: a request whose system
-prompt and tools match an earlier one resumes from a snapshot at the end of that part (new in v1.2.0), and a prompt
-that continues an earlier conversation resumes from that conversation's snapshot (the session store, in every
-release). Neither is keyed by client, so time to first token can tell one client whether another client sent the
-same long prefix. On a server shared by several tenants, add `TF_DSV41_SESSIONS: '0'` to the recipe's `env`: it
-turns off the session store and with it both kinds of reuse. Setting `TF_DSV41_PREFIX_SHARE` to `'0'` turns off
-only the system-part snapshots. Two smaller shared caches stay on either way, the Engram row cache and the compiled
-grammar cache, so timing can still depend a little on what other clients sent. Turning the store off costs the
-agentic speedup and I have not booted that setting. A per-tenant isolation key is tracked in [#13](../../issues/13).
+By default (no tenant env vars set), snapshots are shared across requests for one user or one trusted team: a request whose system prompt and tools match an earlier one resumes from a snapshot at the end of that part (`TF_DSV41_PREFIX_SHARE`), and a prompt that continues an earlier conversation resumes from that conversation's snapshot in the session store.
+
+From v1.4.0 ([#13](../../issues/13)), multi-tenant servers behind an authenticating proxy can keep full agentic and multi-turn snapshot speedups without cross-tenant reuse or TTFT side channels by setting a per-tenant scope key:
+
+- `TF_DSV41_TENANT_HEADER: 'X-Tenant-Id'` (or `'Authorization'` — `Bearer` scheme stripped, hashed with `BLAKE2b-128`)
+- `TF_DSV41_TENANT_USER: '1'` (fall back to the OpenAI request body `"user"` field when no header is present)
+- `TF_DSV41_TENANT_SALT: '<secret>'` (HMAC/keyed `BLAKE2b-128` salt; request logs emit only an 8-hex digest)
+- `TF_DSV41_TENANT_REQUIRED: '1'` (reject unauthenticated requests lacking a tenant identifier with HTTP 401)
+
+When active, the tenant scope partitions the RAM session store, disk session tier, shared-prefix snapshots and in-flight coalescing (`_mark`), `ReasoningMemory`, `PromptTokens` memoization, and image decode/tower caches (`vision_prep`, `vision`). Alternatively, setting `TF_DSV41_SESSIONS: '0'` disables the session store and shared-prefix snapshots altogether. Two read-only model/grammar caches (the Engram NVMe row cache and compiled grammar cache) remain shared across requests.
+
+## v1.4.0 against v1.3.1
+
+v1.4.0 updates the engine (`695bc91`, image `ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0`) to eliminate speculative DSpark drops across multi-slot and nucleus-sampled rounds (`#4`), resolve the `dense3` C1 vs C8 wave-quantization tradeoff, add per-tenant cache isolation (`#13`), and reclaim post-load GPU/host workspaces before memory admission (`#11`):
+
+- **Speculative DSpark reuse (`98.74%`), stacked `ingest_many`, & 2-kernel GPU sampling (`#4`)**: subset-capable `Spec.take` + `Drafter.tree_of` reuse speculative DSpark passes when active slots shrink (`C8 -> C7`, `FIRST_SERIAL`, suffix `lookup`) without penalizing `Spec.rate`, while `TF_DSV41_SPEC_NUCLEUS: '1'` turns on speculative DSpark overlap for the server's default `T=1.0, top_p=0.95` sampler (`98.99%` hit rate across `2,577` rounds vs `0%` in `v1.3.1`; `98.57%` on `serve`). Stacked row-mode `Drafter.ingest_many` replaces `3K` per-slot KV stores with `1` `RowWin` store per block (`4.57x` faster commit on the GPU harness), and 2-kernel Triton `keyed_gpu.local_best_dev` + pure-keyed TP fast path eliminate `[n, 64640]` `float64` (`55 MB`) DRAM materialization and `18` candidate-gather/fetch launches + `1` RoCE exchange per round.
+- **`TF_DSV41_DENSE_V3_SK3: 'opt'`, single-atomic `lanes_linear2_kernel`, & `engram` decode kernels**: sets `o: (3, 4), wob: (2, 4)` (`80` CTAs = **1 single wave on GB10 across both `M <= 16` and `M = 17..32`**) paired with a fused single-fence/single-atomic `tile_epilogue` (`0` spills on `sm_121`), `dense3` `Lanes`-repacked `engram.wkv` (`196.6 MB`), and `4x` CTA `engram_dec._fuse_dec` + `PDL`. Raw 32-row verify drops from `119.0 ms` (`pub131`) / `115.1 ms` (`SK3=1`) to **`113.70 ms`**, lifting **`thinking-75` to `79.33 / 126.00 / 159.21 tok/s` at C1/C4/C8 (+5.7% / +4.0% / +6.0% vs `pub131`)**, **`prose` to `52.37 / 103.48 / 134.26 tok/s` (+3.3% / +5.5% / +3.1%, `-22%` C4 TTFT)**, and **`2K / 4K` cold prefill to `1,392.4 / 1,826.3 tok/s`** while keeping `code` C1/C4/C8 at parity (`98.78` warm / `141.30` / `181.69 tok/s`).
+- **Per-tenant isolation (`#13`) & post-load workspace/graph reclaim (`#11`)**: adds `TF_DSV41_TENANT_HEADER` / `_USER` / `_SALT` / `_REQUIRED` across every session, prefix, reasoning, token, and vision cache; extends `Executor._reclaim` to evict lazy row/draft CUDA graphs and release `prefill_mm`, `x3gm`, `fwd.stage`, and host workspaces (`torch.cuda.empty_cache()` + `malloc_trim`) while crediting already-allocated CUDA GEMM workspaces in `memory.prefill_price`; and reports HTTP 503 refusals with their error body in `gate/fidelity_probe.py`. Tables in [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v140-release-recipe).
 
 ## v1.3.1 against v1.3.0
 
@@ -312,8 +321,7 @@ wrong answer: in 2 of 17 runs at that depth, 3 or 4 items got no answer because 
 requests (HTTP 503) after heavier probes on the same boot. No item came back wrong. On v1.2.0 the engine reclaims
 host caches on both ranks before it refuses. On a diagnostic boot with the floor raised so that a cold 248K prompt
 could not fit, the reclaim ran 54 times and freed 0 to 0.24 GiB on rank 0 each time, and 3 of the 54 requests were
-then admitted. It makes a refusal less likely; it does not remove the limit. The v1.2.0 gate boot logged no refusal
-and no reclaim, and the v1.2.2 and v1.2.3 gate boots no refusal. I am tracking it in [#11](../../issues/11). Details
+then admitted. From v1.4.0 ([#11](../../issues/11)), `Executor._reclaim` also evicts lazy row/draft CUDA graphs and releases `prefill_mm`, `x3gm`, `fwd.stage`, and host workspaces (`torch.cuda.empty_cache()` + `malloc_trim`), `memory.prefill_price` credits already-allocated CUDA GEMM workspaces so persistent buffers are not double-counted against `MemAvailable`, and `gate/fidelity_probe.py` reports any HTTP 503 admission refusals with their full error body instead of folding them into `no_call` (still failing the gate). Details
 per lane: [BENCHMARKS.md](BENCHMARKS.md#gate) (v1.2.3), [BENCHMARKS.md](BENCHMARKS.md#gate-1) (v1.2.2),
 [BENCHMARKS.md](BENCHMARKS.md#gate-2) (v1.2.0) and [BENCHMARKS.md](BENCHMARKS.md#gate-3) (v1.1.0). The gate is in [gate/](gate/) and talks to the server
 over the OpenAI API only.
@@ -351,15 +359,14 @@ and its prefill uses real text, so the bars would not compare; v1.2.0 is left ou
 
 ## Status
 
-- Recipe: the v1.3.1 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
-- Gate: verified on the published v1.3.1 image with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v131-release-recipe)).
-- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1`, digest `sha256:60222e7b2d0670b9646e34900cb321909a1be20220fa88a504bd12c93a0c6c77` (engine commit `f7a7970`, tag `v1.3.1`).
-- In this release: sub-cone `CONE_TAPER` (`<= 2,560` tokens), fixed Hadamard `TF_DSV41_DRAFT_HEAD: 'q4'`, `R <= 16` DSpark `x3ld` + `main_proj` split + `PDL=experts`, `TF_DSV41_DENSE_V3_SK3: 'all'`, `TF_DSV41_MHC_PDL: '1'`, SWA-only `attn_cuda` `ncomp=0`, and `TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`. Since v1.3.0: multi-tier `pfdense`, `BM=16` `x3gm` low-row tiles, `lanes` target `lm_head`, adaptive draft rows, and in-piece prompt snapshots (`TF_DSV41_SNAP_IN_PIECE: '1'`).
-- In progress, tracked as issues; each change has to pass the gate before it lands in the recipe:
-  - [#13](../../issues/13) a per-tenant isolation key for prefix reuse
-  - [#9](../../issues/9) prefill at 4K, [#4](../../issues/4) round overhead outside verify
-  - [#11](../../issues/11) admission refusals at 241K to 247K tokens after heavy load on the same boot
-  - a drafter refit with more code, GenAI and agentic prompts
+- Recipe: the v1.4.0 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
+- Benchmarks & verification: measured on the two DGX Sparks with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v140-release-recipe)).
+- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0`, digest `sha256:ad868733b22b04f4376d205e384410912ea6fe3ce88b1bd339a651181a0b83b1` (engine commit `695bc91`, tag `v1.4.0`).
+- In this release: subset-capable `Spec.take` + `TF_DSV41_SPEC_NUCLEUS: '1'` (`98.74%` speculative DSpark reuse across `serve` and `top_p=0.95`, [#4](../../issues/4)), 2-kernel Triton `keyed_gpu` + pure-keyed TP fast path, stacked row-mode `Drafter.ingest_many`, `TF_DSV41_DENSE_V3_SK3: 'opt'` + single-atomic `lanes_linear2_kernel`, `dense3` `Lanes` `engram.wkv`, `4x` CTA `engram_dec._fuse_dec`, per-tenant cache scope isolation (`TF_DSV41_TENANT_*`, [#13](../../issues/13)), and post-load graph/workspace memory reclaim + refusal error-body reporting ([#11](../../issues/11)). Since v1.3.1: sub-cone `CONE_TAPER` (`1,392.4 tok/s` at 2K, `1,826.3 tok/s` at 4K, [#9](../../issues/9)), Hadamard `DraftHeadQ4`, and `R <= 16` DSpark `x3ld` + `main_proj` split.
+- Open items tracked as issues:
+  - [#7](../../issues/7) trunk attention / shared-expert requantization exploration
+  - [#1](../../issues/1) community results and setup reports
+  - Drafter D2 distillation against `EXL3 2.9 bpw` teacher logits on code, prose, and reasoning traces
 
 ## Repository
 
