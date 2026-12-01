@@ -4,14 +4,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>159.2 / 134.3</h2><b>thinking-75 / prose C8</b><br><sub>tok/s (+6.0% / +3.1% vs v1.3.1; code C1/C8 98.8 / 181.7, thinking-75 C1/C4 79.3 / 126.0 tok/s)</sub></td>
-    <td align="center"><h2>98.7%</h2><b>speculative DSpark reuse</b><br><sub>6,274 / 6,354 hits across C1–C8 (99.0% on default top_p=0.95 via SPEC_NUCLEUS)</sub></td>
-    <td align="center"><h2>1,392 / 1,826</h2><b>cold prefill at 2K / 4K</b><br><sub>tok/s (+36.5% at 2K vs v1.3.0, +30.9% at 4K vs v1.2.4; 1K 1,060, 32K 2,555 tok/s)</sub></td>
-    <td align="center"><h2>115 s</h2><b>cold boot & tenant scope</b><br><sub>dropcache boot, per-tenant prefix/session isolation (#13) & post-load workspace reclaim (#11)</sub></td>
+    <td align="center"><h2>160.5 / 136.3</h2><b>thinking-75 / prose C8</b><br><sub>tok/s (+0.8% / +1.5% vs v1.4.0; code C4/C8 142.3 / 181.7, base C4/C8 143.8 / 182.4 tok/s)</sub></td>
+    <td align="center"><h2>98.7%</h2><b>speculative DSpark reuse</b><br><sub>7,241 / 7,340 hits across C1–C8 (99.0% on default top_p=0.95 via SPEC_NUCLEUS)</sub></td>
+    <td align="center"><h2>1,122 / 2,598</h2><b>cold prefill at 1K / 128K</b><br><sub>tok/s (+5.8% / +5.9% vs v1.4.0; 512 848.9 +20.5%, 2K 1,410, 32K 2,582 tok/s)</sub></td>
+    <td align="center"><h2>113 s</h2><b>cold boot & exactness</b><br><sub>dropcache boot, 0-spill sm_121 kernels, 32/32 bit-exact vs v1.4.0 & C8==C1</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.4.0 against v1.3.1 on my pair, 2026-12-01</sub></p>
+<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.5.0 against v1.4.0 on my pair, 2026-12-01</sub></p>
 
 <details>
 <summary><sub>Measurement details</sub></summary>
@@ -60,12 +60,12 @@ sparkrun run deepseek-v4.1-flash-1017-2x-dgx-spark --hosts <head>,<worker> \
   -e DS41_MASTER=<head CX-7 IPv4> --no-follow
 ```
 
-Upgrading from v1.3.1: pull the `v1.4.0` image and take the updated recipe (`TF_DSV41_SPEC_NUCLEUS: '1'` + subset-capable `Spec.take` for `98.7%–99.0%` speculative DSpark reuse across `serve` and `top_p=0.95`, `TF_DSV41_DENSE_V3_SK3: 'opt'` + single-atomic `lanes_linear2_kernel`, stacked row-mode `Drafter.ingest_many`, 2-kernel Triton `keyed_gpu` + pure-keyed TP fast path, optional `#13` tenant scope env vars, and `#11` post-load graph/workspace reclaim). Upgrading from v1.3.0 or earlier: take the `v1.4.0` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
+Upgrading from v1.4.0: pull the `v1.5.0` image and take the updated recipe (`TF_DSV41_PF_INDEX_SPLIT: '256'` for TP=2 replicated prefill indexer split with tapered-cone support, `TF_DSV41_SNAP_ASYNC: '1'` for non-blocking pinned snapshots, smem-staged split-N `draft_head_q4` top-K `dh_topk_split_kernel`, compacted `x3ld` active work tiles unlocking `(8, 12)` DSpark widths for `R > 16`, `attn_cuda` `cp8` overlap + direct SWA merge, PDL chains on `router_gemv`/`mhc_cuda`/`draft_head_q4`, and persistent concurrent `engram_native` reader threads). Upgrading from v1.3.0 or earlier: take the `v1.5.0` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
 `model:` back to `/srv/ds41/checkpoint` in your copy of the recipe.
 
 `DS41_MASTER` is the head's address on the CX-7 link. Without it the ranks meet on the head's default-route
 address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
-`ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0` (about 11 GB to download, 25 GB unpacked) on the first
+`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
 `sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (111 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`, 100.9 s engine load). Wait for health, then
@@ -359,10 +359,10 @@ and its prefill uses real text, so the bars would not compare; v1.2.0 is left ou
 
 ## Status
 
-- Recipe: the v1.4.0 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
-- Benchmarks & verification: measured on the two DGX Sparks with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v140-release-recipe)).
-- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.4.0`, digest `sha256:ad868733b22b04f4376d205e384410912ea6fe3ce88b1bd339a651181a0b83b1` (engine commit `695bc91`, tag `v1.4.0`).
-- In this release: subset-capable `Spec.take` + `TF_DSV41_SPEC_NUCLEUS: '1'` (`98.74%` speculative DSpark reuse across `serve` and `top_p=0.95`, [#4](../../issues/4)), 2-kernel Triton `keyed_gpu` + pure-keyed TP fast path, stacked row-mode `Drafter.ingest_many`, `TF_DSV41_DENSE_V3_SK3: 'opt'` + single-atomic `lanes_linear2_kernel`, `dense3` `Lanes` `engram.wkv`, `4x` CTA `engram_dec._fuse_dec`, per-tenant cache scope isolation (`TF_DSV41_TENANT_*`, [#13](../../issues/13)), and post-load graph/workspace memory reclaim + refusal error-body reporting ([#11](../../issues/11)). Since v1.3.1: sub-cone `CONE_TAPER` (`1,392.4 tok/s` at 2K, `1,826.3 tok/s` at 4K, [#9](../../issues/9)), Hadamard `DraftHeadQ4`, and `R <= 16` DSpark `x3ld` + `main_proj` split.
+- Recipe: the v1.5.0 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
+- Benchmarks & verification: measured on the two DGX Sparks with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe)).
+- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0`, digest `sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e` (engine commit `b377dbb`, tag `v1.5.0`).
+- In this release: PDL chains across `router_gemv` (`R <= 16`), `mhc_cuda` (`site1`/`site2`), and `draft_head_q4`; compacted `x3ld` active work tiles unlocking `(8, 12)` DSpark widths for `R > 16`; smem-staged split-N `dh_topk_split_kernel` (`3.6–4.4x` faster top-K at `R = 4..24`); `csa2/attn_cuda` `cp8` overlap + direct SWA merge (`!has_comp`, `-2.2` to `-3.2 us/layer`); `TF_DSV41_PF_INDEX_SPLIT: '256'` TP=2 prefill indexer split with tapered-cone compatibility (`+20.5%` at 512, `+5.8%` at 1K, `+5.9%` at 128K); `TF_DSV41_SNAP_ASYNC: '1'` pinned D2H prompt snapshots; and persistent concurrent `engram_native` reader threads. All `sm_121` kernels compile with `0` spills (`484 + 6` tests passed, `32/32` bit-exact vs `v1.4.0` and `C8 == C1`). Since v1.4.0: `TF_DSV41_SPEC_NUCLEUS: '1'`, `TF_DSV41_DENSE_V3_SK3: 'opt'`, per-tenant cache scope isolation ([#13](../../issues/13)), and post-load workspace reclaim ([#11](../../issues/11)).
 - Open items tracked as issues:
   - [#7](../../issues/7) trunk attention / shared-expert requantization exploration
   - [#1](../../issues/1) community results and setup reports
