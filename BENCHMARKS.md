@@ -3,6 +3,49 @@
 Every number here comes from my two DGX Sparks. The newest results are first; the older sections follow
 unchanged. Chart data for the README: [docs/data/bench.csv](docs/data/bench.csv).
 
+## 2026-12-01: v1.3.1 release recipe
+
+What changed against v1.3.0: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1` (engine commit `f7a7970`, tag `v1.3.1`, digest `sha256:60222e7b2d0670b9646e34900cb321909a1be20220fa88a504bd12c93a0c6c77`), adding sub-cone `CONE_TAPER` for prompts `<= 2,560` tokens (`145 <= n <= 2,560`), indexer short-circuit when `nvis_max <= topk` (`512`), decode `select_cand`/`reindex` bypass below `16,384` visible keys, EXL3 `suh` scale-inversion fix (`w / sg`) in `DraftHead.probe_striped_cuda` (`TF_DSV41_DRAFT_HEAD: 'q4'`, `TF_DSV41_DRAFT_Q4_CUDA: '1'`), `dense3` `lanes`-repacked `Drafter.main_proj` with TP column split (`TF_DSV41_DSPARK_PROJ_SPLIT: '1'` at `R <= 16`), dynamic `TF_DSV41_EXPERT_LOADS_DRAFT: '1'` (`R <= 16`), 3-stage `x3ld` `PDL=experts` (`R <= 16`), early `mhc_cuda` `launch_dependents` (`TF_DSV41_MHC_PDL: '1'`), SWA-only `attn_cuda` `ncomp=0` (`5x` fewer CTAs on `L0, L1, mtp.0..2`), `TF_DSV41_DENSE_V3_SK3: 'all'`, and `TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`. All `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`498/498` CPU, interpreter, and GB10 GPU bitwise & CUDA Graph tests passed).
+
+### Cold prefill (`PP/s`)
+
+`ds41-gate/bench.py --only-prefill`, median of 3 runs per boot across `pub131` (published `v1.3.1` image) and `v131-q4-clean` with fresh nonces (no prefix-cache hits).
+
+| Prompt tokens | v1.2.4 (`tok/s` / TTFT) | v1.3.0 (`v130-clean` / `rc-full`) | v1.3.1 (`pub131` / `v131-q4-clean`) | v1.3.1 TTFT | Change vs v1.3.0 (`rc-full`) |
+|--:|--:|--:|--:|--:|---|
+| 512 | 646.1 (0.78 s) | 718.4 / 722.6 | **745.4 / 735.8** | **0.67 s** | **+3.2%** (+15.4% vs v1.2.4) |
+| 1,024 | 780.1 (1.32 s) | 932.6 / 933.7 | **1,045.8 / 1,065.0** | **0.96 / 0.94 s** | **+12.0% to +14.1%** (+36.5% vs v1.2.4) |
+| 2,048 | 1,048.5 (1.95 s) | 1,026.6 / 1,020.1 | **1,343.3 / 1,347.4** | **1.54 s** | **+31.7% to +32.1%** (-0.46 s TTFT) |
+| 4,096 | 1,392.6 (2.95 s) | 1,794.4 / 1,791.2 | **1,820.1 / 1,819.6** | **2.26 s** | **+1.6%** (+30.7% vs v1.2.4, +51.1% vs v1.2.3) |
+| 16,384 | 2,462.7 (6.66 s) | 2,423.5 / 2,436.0 | **2,419.6 / 2,411.1** | **6.77 s** | -0.7% (within noise) |
+| 32,768 | 2,591.4 (12.64 s) | 2,576.2 / 2,571.1 | **2,574.0 / 2,567.0** | **12.74 s** | +0.1% (parity) |
+| 131,072 | 2,481.3 (52.82 s) | 2,473.7 / 2,476.2 | **2,485.7 / 2,475.8** | **52.74 s** | +0.4% (parity) |
+
+### Decode (`t/s`)
+
+`ds41-gate/bench.py`, `serve` sampler (`T=1.0, top_p=1.0`), 512 max tokens, median of 2 repeats. `pub131` runs the shipped recipe (`TF_DSV41_DENSE_V3_SK3: 'all'`); `v131-rc` is the same engine with `TF_DSV41_DENSE_V3_SK3: '1'` (keep `wo_b` unsplit when prioritizing `thinking-75` C8).
+
+| Workload | C | v1.3.0 (`rc-full` / `v130-clean`) | v1.3.1 `pub131` (`tok/s` / per-stream / TTFT) | v1.3.1 `SK3=1` (`v131-rc`) | Notes |
+|---|--:|--:|--:|--:|---|
+| code | 1 | 95.09 / 96.45 (0.24 s) | **99.33** (99.13 / 0.22 s) | 95.92 (0.23 s) | **+3.0% to +4.5%**, -8.3% TTFT |
+| code | 4 | 141.97 / 142.56 (0.47 s) | 141.02 (36.80 / 0.48 s) | 139.02 (0.48 s) | -0.7% (parity) |
+| code | 8 | 182.17 / 183.87 (0.49 s) | **182.09** (23.92 / 0.48 s) | 179.22 (0.48 s) | parity vs `rc-full` |
+| prose | 1 | 51.06 / 51.06 (0.22 s) | 50.71 (50.60 / 0.22 s) | 50.29 (0.25 s) | -0.7% (`51.64` on `full` head) |
+| prose | 4 | 98.41 / 100.86 (0.36 s) | 98.06 (25.68 / 0.41 s) | **99.90** (0.36 s) | `100.69` on `v131-q4` |
+| prose | 8 | 128.83 / 132.87 (0.36 s) | **130.19** (17.31 / 0.36 s) | **130.82** (0.35 s) | +1.1% vs `rc-full` (`132.88` on `v131-q4`) |
+| thinking-75 | 1 | 75.88 / 75.88 (0.30 s) | 75.05 (74.90 / 0.29 s) | 75.62 (0.31 s) | -1.1% (within noise) |
+| thinking-75 | 4 | 119.50 / 120.68 (0.53 s) | **121.13** (41.80 / 0.52 s) | 119.41 (0.52 s) | **+0.4% to +1.4%** |
+| thinking-75 | 8 | 155.84 / 155.96 (0.48 s) | 150.24 (27.09 / 0.47 s) | **154.58** (0.46 s) | set `TF_DSV41_DENSE_V3_SK3: '1'` for C8 thinking |
+
+### Boot, calibration, draft acceptance & memory
+
+- Cold boot (`dropcache` on both Sparks, 23/23 CUDA extensions prebuilt in `/opt/tf-cache`, 10 trunk graphs + 4 DSpark graphs captured at boot): `111 s` total (`100.9 s` engine load).
+- Calibrated DSpark costs (`pub131`): `draft 3.07 ms` (down from `3.38 ms` in `v1.3.0`, `-9.2%`), `slot 1.16 ms` (`2.5x` faster commit ingest), `verify 1/2/4/6/8/16/24/32 rows`: `22.0, 27.1, 36.0, 43.1, 50.8, 79.2, 97.7, 119.0 ms` (`115.1 ms` at 32 rows under `SK3=1`).
+- Draft acceptance (`bench.py` decode matrix, `34,963` generated tokens): `TF_DSV41_DRAFT_HEAD: 'q4'` kept `19,888 / 25,695` drafted tokens (`77.40%`, `2.71` tokens/spec round), matching `full` (`19,944 / 25,911 = 76.97%`, `2.71` tokens/spec round) after fixing `w / sg` scale inversion.
+- `Drafter.main_proj` GB10 microbenchmark (`dense3` `Lanes` + `cols_part` `15,360 -> 2,560` vs full `5,120`): `R=1` `0.234 -> 0.072 ms` (`3.25x`), `R=4` `0.250 -> 0.073 ms` (`3.42x`), `R=16` `0.270 -> 0.089 ms` (`3.03x`), `R=32` `0.425 -> 0.181 ms` (`2.35x`).
+- Post-benchmark `MemAvailable`: `7.95 GiB` on rank 0, `8.76 GiB` on rank 1 (above the `5.0 GiB` floor).
+- Thinking switch smoke: `{"disabled": 0, "enabled": 58, "default": 58}`, disabled reply `'391'` (`THINKING PASS`).
+
 ## 2026-12-01: v1.3.0 release recipe
 
 What changed against v1.2.4: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0` (engine commit `9ff1e0e`, tag `v1.3.0`, digest `sha256:d4b7646d564a849afff102c754f915c060f55ed19787655f0699f4a67abc0a44`), adding multi-tier `pfdense` (`BM=32/64` + single-crossing PDL below 256 rows), `x3gm` `BM=16` `(6,5)` low-row tiles, `TF_DSV41_PF_SHARED_SIDE: '256'`, bit-exact `lanes`-repacked target `lm_head` on `dense3` `WIDE=1`, `TF_DSV41_DRAFT_ROWS_ADAPT: '1'`, DSpark `mhc_cuda` (`R <= 12`), coherent `pdl_wait()` ordering in `x3ld` / `mhc_cuda`, and non-splitting in-piece prompt snapshots (`TF_DSV41_SNAP_IN_PIECE: '1'`, `TF_DSV41_PREFETCH_PREFIX: '1'`). All changed `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`308/308` GPU bitwise & CUDA Graph tests passed).

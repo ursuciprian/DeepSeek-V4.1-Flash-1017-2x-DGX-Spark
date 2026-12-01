@@ -4,14 +4,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h2>+28.9%</h2><b>cold prefill at 4K</b><br><sub>1,393 → 1,794 tok/s (2.27 s TTFT, +49.0% vs v1.2.3); 1K +19.7%, 32K 2,576 tok/s</sub></td>
-    <td align="center"><h2>183.9 / 156.0</h2><b>decode C8, code / thinking-75</b><br><sub>tok/s; prose C8 132.9 tok/s; C4/C8 TTFT -10% to -32% vs v1.2.4</sub></td>
-    <td align="center"><h2>110 s</h2><b>cold boot to healthy</b><br><sub>2.83x faster than v1.2.3 (311 s) with dropcache on both Sparks</sub></td>
+    <td align="center"><h2>+32.1%</h2><b>cold prefill at 2K</b><br><sub>1,020 → 1,347 tok/s (1.54 s TTFT); 1K 1,065 tok/s (0.94 s), 4K 1,820 tok/s, 32K 2,574 tok/s</sub></td>
+    <td align="center"><h2>99.3 / 182.1</h2><b>decode C1 / C8, code</b><br><sub>tok/s (+3.0% C1 vs v1.3.0, 0.22 s TTFT); prose C8 130.2–132.9, thinking-75 C4 121.1 tok/s</sub></td>
+    <td align="center"><h2>111 s</h2><b>cold boot to healthy</b><br><sub>100.9 s engine load (2.80x faster than v1.2.3) with dropcache on both Sparks</sub></td>
     <td align="center"><h2>4.7x</h2><b>in-piece prompt snapshots</b><br><sub>SNAP_IN_PIECE + FAST_TURN_SNAP across 262K × 8 sessions</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.3.0 against v1.2.4 on my pair, 2026-12-01</sub></p>
+<p align="center"><sub>262K context, 8 sequences in parallel, FP8 KV, DSpark drafts with drafter D1, v1.3.1 against v1.3.0 on my pair, 2026-12-01</sub></p>
 
 <details>
 <summary><sub>Measurement details</sub></summary>
@@ -60,15 +60,15 @@ sparkrun run deepseek-v4.1-flash-1017-2x-dgx-spark --hosts <head>,<worker> \
   -e DS41_MASTER=<head CX-7 IPv4> --no-follow
 ```
 
-Upgrading from v1.2.4: pull the `v1.3.0` image and take the updated recipe (`pfdense` multi-tier `BM=32/64` + single-crossing PDL below 256 rows, `x3gm` `BM=16` `(6,5)` low-row tiles, target `lm_head` `dense3` `lanes` + `WIDE=1`, adaptive `TF_DSV41_DRAFT_ROWS_ADAPT: '1'`, DSpark `mhc_cuda`, and `TF_DSV41_SNAP_IN_PIECE: '1'` + `TF_DSV41_PREFETCH_PREFIX: '1'`). Upgrading from v1.2.3 or earlier: take the `v1.3.0` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
+Upgrading from v1.3.0: pull the `v1.3.1` image and take the updated recipe (sub-cone `CONE_TAPER` below `2,560` tokens, fixed Hadamard `TF_DSV41_DRAFT_HEAD: 'q4'`, `R <= 16` DSpark `x3ld` + `main_proj` split + `PDL=experts`, `TF_DSV41_DENSE_V3_SK3: 'all'`, `TF_DSV41_MHC_PDL: '1'`, SWA-only `attn_cuda` `ncomp=0`, and `TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`). Upgrading from v1.2.4 or earlier: take the `v1.3.1` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
 `model:` back to `/srv/ds41/checkpoint` in your copy of the recipe.
 
 `DS41_MASTER` is the head's address on the CX-7 link. Without it the ranks meet on the head's default-route
 address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
-`ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0` (about 11 GB to download, 25 GB unpacked) on the first
+`ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
-`sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (110 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`). Wait for health, then
+`sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (111 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`, 100.9 s engine load). Wait for health, then
 send a request:
 
 ```sh
@@ -142,6 +142,14 @@ turns off the session store and with it both kinds of reuse. Setting `TF_DSV41_P
 only the system-part snapshots. Two smaller shared caches stay on either way, the Engram row cache and the compiled
 grammar cache, so timing can still depend a little on what other clients sent. Turning the store off costs the
 agentic speedup and I have not booted that setting. A per-tenant isolation key is tracked in [#13](../../issues/13).
+
+## v1.3.1 against v1.3.0
+
+v1.3.1 updates the engine (`f7a7970`, image `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1`) to close the sub-2.5K prefill cliff, fix EXL3 `suh` scale inversion in the 4-bit Hadamard DSpark draft head, and add low-row DSpark / trunk decode overlap:
+
+- **Sub-cone prefill taper (`<= 2,560` tokens) & indexer short-circuit**: extends `cone.start` so prompts shorter than `CONE + 16` (`145 <= n <= 2,560` tokens) still taper upper decoder layers under `TF_DSV41_FULL_CONE: '1'` + `TF_DSV41_CONE_TAPER: '1'` (`-38.2%` decoder layer-rows at `2K`, bit-exact cold and resumed), and skips indexer projections + scoring when `nvis_max <= topk` (`512`). Cold prefill rises to **745.4 tok/s at 512 (`0.67 s` TTFT, +3.2% vs v1.3.0 / +15.4% vs v1.2.4)**, **1,045.8–1,065.0 tok/s at 1K (`0.94–0.96 s` TTFT, +12.0% to +14.1% vs v1.3.0 / +36.5% vs v1.2.4)**, **1,343.3–1,347.4 tok/s at 2K (`1.54 s` TTFT, +31.7% to +32.1% vs v1.3.0)**, and **1,820.1 tok/s at 4K (`2.26 s` TTFT, +30.7% vs v1.2.4 / +51.1% vs v1.2.3)**, while 32K (`2,574.0 tok/s`) and 128K (`2,485.7 tok/s`) stay at parity.
+- **DSpark `DraftHeadQ4` scale fix & `R <= 16` drafter fast path**: fixes `w * sg` → `w / sg` in `DraftHead.probe_striped_cuda` (`TF_DSV41_DRAFT_HEAD: 'q4'`, `TF_DSV41_DRAFT_Q4_CUDA: '1'`), restoring `77.4%` draft acceptance (matching the 6-bit head's `77.0%`) while cutting calibrated DSpark pass latency from `3.38 ms` to **`3.07 ms`** and commit ingest (`slot`) to **`1.16 ms`** via `lanes`-repacked `main_proj` (`2.35x–3.42x`), TP column-split `TF_DSV41_DSPARK_PROJ_SPLIT: '1'` (`R <= 16`), 3-launch fused `TF_DSV41_EXPERT_LOADS_DRAFT: '1'` (`R <= 16`), and direct `bf16` MoE partials.
+- **Trunk decode overlap & SWA `attn_cuda`**: launches `1` CTA instead of `5` on SWA-only layers (`L0, L1, mtp.0..2` via `ncomp=0`), overlaps `mhc_cuda` `finish()` (`TF_DSV41_MHC_PDL: '1'`), enables 3-stage `x3ld` `PDL=experts` at `R <= 16`, bypasses `16,384`-key `reindex` padding in decode below `16K` context, warms `R=1` context buckets `1,2` at boot (`TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`), and sets `TF_DSV41_DENSE_V3_SK3: 'all'`. `code C1` rises to **99.33 tok/s (`0.22 s` TTFT, +3.0% vs v1.3.0 / +4.5% vs `rc-full`)** with `code C8` at **182.09 tok/s (`0.48 s` TTFT)** and `thinking-75 C4` at **121.13 tok/s** (setting `TF_DSV41_DENSE_V3_SK3: '1'` trades C1 peak for `154.58 tok/s` on `thinking-75 C8`). Tables in [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v131-release-recipe).
 
 ## v1.3.0 against v1.2.4
 
@@ -343,12 +351,10 @@ and its prefill uses real text, so the bars would not compare; v1.2.0 is left ou
 
 ## Status
 
-- Recipe: the v1.2.2 settings plus `TF_DSV41_X3LD_MTILE_FAST: '1'`, with the v1.2.3 image, in [recipes/](recipes/).
-  The v1.2.3 gate boot ran this file with only the four host paths and the local image tag changed; all 106 env keys
-  were present in the containers on both ranks.
-- Gate: the full release gate passed on the v1.2.3 build with drafter D1 on 2026-11-15 ([Quality gate](#quality-gate)).
-- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.2.3`, digest `sha256:acdbe63c3140661c912aacce0221f8a09ba2b90357ee1fe49bc1f4921b7447cb`.
-- In this release: `TF_DSV41_X3LD_MTILE_FAST: '1'`, a decode kernel launch order ([notes](docs/releases/v1.2.3.md)). Since v1.2.1: `NCCL_MAX_CTAS: '4'`, the top-level thinking switch and prefill logging (v1.2.2). Since v1.2.0: the CUDA graph capture fix (v1.2.1), shared-prefix snapshots and the admission reclaim ([#11](../../issues/11), still open).
+- Recipe: the v1.3.1 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
+- Gate: verified on the published v1.3.1 image with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v131-release-recipe)).
+- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1`, digest `sha256:60222e7b2d0670b9646e34900cb321909a1be20220fa88a504bd12c93a0c6c77` (engine commit `f7a7970`, tag `v1.3.1`).
+- In this release: sub-cone `CONE_TAPER` (`<= 2,560` tokens), fixed Hadamard `TF_DSV41_DRAFT_HEAD: 'q4'`, `R <= 16` DSpark `x3ld` + `main_proj` split + `PDL=experts`, `TF_DSV41_DENSE_V3_SK3: 'all'`, `TF_DSV41_MHC_PDL: '1'`, SWA-only `attn_cuda` `ncomp=0`, and `TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'`. Since v1.3.0: multi-tier `pfdense`, `BM=16` `x3gm` low-row tiles, `lanes` target `lm_head`, adaptive draft rows, and in-piece prompt snapshots (`TF_DSV41_SNAP_IN_PIECE: '1'`).
 - In progress, tracked as issues; each change has to pass the gate before it lands in the recipe:
   - [#13](../../issues/13) a per-tenant isolation key for prefix reuse
   - [#9](../../issues/9) prefill at 4K, [#4](../../issues/4) round overhead outside verify

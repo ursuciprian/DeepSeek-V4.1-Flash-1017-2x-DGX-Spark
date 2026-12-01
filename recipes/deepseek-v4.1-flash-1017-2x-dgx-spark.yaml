@@ -21,11 +21,11 @@
 # (in the image) uses it unless DS41_MASTER is set. On a Spark that address is often Wi-Fi, so pass the head's
 # CX-7 address with `-e DS41_MASTER=<ip>`. NCCL's RoCE v2 GID index is read from sysfs on each rank at start.
 #
-# Image: v1.3.0 (engine commit 9ff1e0e), digest sha256:d4b7646d564a849afff102c754f915c060f55ed19787655f0699f4a67abc0a44
+# Image: v1.3.1 (engine commit f7a7970), digest sha256:60222e7b2d0670b9646e34900cb321909a1be20220fa88a504bd12c93a0c6c77
 description: DeepSeek-V4.1-Flash-1017 EXL3 2.9 bpw, TP=2 over two DGX Sparks, Engram rows from local NVMe
 model: /srv/ds41/checkpoint-d1
 runtime: sglang
-container: ghcr.io/ursuciprian/ds41-tensorfold:v1.3.0
+container: ghcr.io/ursuciprian/ds41-tensorfold:v1.3.1
 
 min_nodes: 2
 max_nodes: 2
@@ -119,6 +119,10 @@ env:
   TF_DSV41_GPU_SAMPLE: '1'                        # sample on the GPU for every sampler, card sampler included
   TF_DSV41_DRAFT_GRAPH_SLOTS: '8'
   TF_DSV41_DRAFT_ROWS_ADAPT: '1'                  # 5 draft rows at <=2 slots, 4 rows at >=3 slots -> single-pass dense3 WIDE at C4/C8
+  TF_DSV41_DRAFT_HEAD: 'q4'                       # Hadamard-rotated uint4 draft head (77.4% acceptance, ~0.3-1.0 ms faster/pass)
+  TF_DSV41_DRAFT_Q4_CUDA: '1'
+  TF_DSV41_EXPERT_LOADS_DRAFT: '1'                # 3-launch fused x3ld on DSpark at R<=16
+  TF_DSV41_DSPARK_PROJ_SPLIT: '1'                 # TP column-split main_proj on low-row ingests (R<=16)
   TF_DSV41_FIRST_SERIAL: '1'                      # a request's first round verifies alone: lower time to first token
   # requests
   TF_DSV41_ADMIT_HOLD_MS: '10'
@@ -147,7 +151,7 @@ env:
   TF_DSV41_DENSE: '0'
   TF_DSV41_DENSE_V3: '1'
   TF_DSV41_DENSE_V3_WIDE: '1'
-  TF_DSV41_DENSE_V3_SK3: '1'
+  TF_DSV41_DENSE_V3_SK3: 'all'
   TF_DSV41_EXPERT_LOADS: '1'
   TF_DSV41_EXPERT_LOADS_CFG: '8,1'
   TF_DSV41_EXPERT_MIN_K: '3'
@@ -155,6 +159,7 @@ env:
   TF_DSV41_EXPERT_TOPP: '1.0'
   TF_DSV41_GRAPH_MODE: rows
   TF_DSV41_GRAPH_ROWS_MAX: '32'                   # my A/B on v1.0.1: code C8 +4% vs the default 64, other cells equal (BENCHMARKS)
+  TF_DSV41_GRAPH_WARM_BUCKETS: '1,2'
   TF_DSV41_INDEX_BUDGET_MIB: '64'
   TF_DSV41_INDEX_DTOPK: '1'
   TF_DSV41_INDEX_KV: fp8
@@ -164,6 +169,7 @@ env:
   TF_DSV41_L2PF_PACE_GBPS: '150'
   TF_DSV41_MHC_BM: '64'
   TF_DSV41_MHC_CUDA: '1'
+  TF_DSV41_MHC_PDL: '1'
   TF_DSV41_MHC_CUDA_ROWS: '32'
   TF_DSV41_MHC_DEC: '1'
   TF_DSV41_MHC_FIN2: '1'
@@ -172,7 +178,7 @@ env:
   TF_DSV41_MHC_PF: '1'
   TF_DSV41_MHC_WARPS: '8'
   TF_DSV41_PARTIAL_BF16: '1'
-  TF_DSV41_PDL: 'seg,single,triton'
+  TF_DSV41_PDL: 'seg,single,triton,experts'
   TF_DSV41_PLAIN_TRITON: '1'
   TF_DSV41_PLAN_LINK: rdma
   TF_DSV41_PLAN_PIN: auto
