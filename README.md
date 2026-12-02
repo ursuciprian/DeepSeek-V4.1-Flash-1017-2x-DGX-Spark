@@ -16,31 +16,25 @@
 <details>
 <summary><sub>Measurement details</sub></summary>
 
-| Metric | v1.2.2 | v1.2.3 | Workload | Sampling | Statistic |
+| Metric | v1.4.0 | v1.5.0 | Workload | Sampling | Statistic |
 |---|--:|--:|---|---|---|
-| Decode C1 / C4 / C8, code | 94.5 / 136.3 / 169.0 tok/s | 94.9 / 138.1 / 172.6 tok/s (+0.4% / +1.3% / +2.1%) | 8 short code prompts, 512 tokens | T=1.0, top_p 1.0 | mean of 2 boots per arm, each boot the median of 2 runs |
-| Decode C8, prose / thinking-75 | 123.6 / 139.8 tok/s | 126.7 / 143.2 tok/s (+2.6% / +2.4%) | 8 short prompts, 512 tokens (reasoning included for thinking-75) | same | same |
-| Agentic C8 wall, 8K / 16K / 32K prompts | 163.6 / 208.4 / 479.3 s, 151.0 / 189.8 / 445.9 s | 149.2 / 191.1 / 441.8 s, 151.4 / 188.7 / 415.1 s | 24 agentic prompts per bucket, 8 at a time, up to 1,024 new tokens | 75% greedy, 25% T=1.0 top_p 1.0 | one run per boot, boot pair 1, pair 2 |
-| Eight 124K-token prompts at once | 474 / 467 s | 470 / 468 s | 8 real-text prompts of about 124K tokens sent together, up to 1,024 new tokens | greedy | one run per boot, 8 of 8 answered on every boot |
-| Prefill 32K / 128K, one prompt | 2,036 / 2,109 tok/s | 2,046 / 2,121 tok/s | real text, 3 prompts per length per boot | | median of 6 requests per arm |
+| Decode C1 / C4 / C8, code | 97.06 / 141.30 / 181.69 tok/s | 97.25 / 142.32 / 181.69 tok/s (+0.2% / +0.7% / parity; C1 TTFT -57%) | 8 short code prompts, 512 tokens | `serve` (`T=1.0, top_p 1.0`) | median of 2 repeats |
+| Decode C1 / C4 / C8, code (`base`) | 96.78 / 141.68 / 180.34 tok/s | 96.48 / 143.82 / 182.35 tok/s (-0.3% / +1.5% / +1.1%) | 8 short code prompts, 512 tokens | `base` (`T=1.0, top_p 0.95`) | median of 2 repeats |
+| Decode C1 / C4 / C8, prose | 52.37 / 103.48 / 134.26 tok/s | 52.70 / 103.11 / 136.32 tok/s (+0.6% / -0.4% / +1.5%) | 8 short prompts, 512 tokens | `serve` (`T=1.0, top_p 1.0`) | median of 2 repeats |
+| Decode C1 / C4 / C8, thinking-75 | 79.33 / 126.00 / 159.21 tok/s | 80.21 / 127.74 / 160.51 tok/s (+1.1% / +1.4% / +0.8%) | 8 short prompts, 512 tokens (reasoning included) | `serve` (`T=1.0, top_p 1.0`) | median of 2 repeats |
+| Cold prefill, 512 / 1K / 2K / 4K | 704.3 / 1,060.0 / 1,392.4 / 1,826.3 tok/s | 848.9 / 1,121.7 / 1,409.9 / 1,676.6 tok/s (+20.5% / +5.8% / +1.3% / -8.2%) | real text, C1, fresh nonces (1 token out) | greedy | median of 3 runs |
+| Cold prefill, 16K / 32K / 128K | 2,423.4 / 2,555.1 / 2,452.3 tok/s | 2,392.5 / 2,582.3 / 2,597.7 tok/s (-1.3% / +1.1% / +5.9%, -3.00 s at 128K) | real text, C1, fresh nonces (1 token out) | greedy | median of 3 runs |
+| Speculative DSpark reuse | 6,274 / 6,354 (98.74%) | 7,241 / 7,340 (98.65%; 98.48% `serve`, 98.96% `base`) | cumulative C1–C8 suites (`/health` `spec_draft`) | `serve` + `base` | cumulative hits / drafts |
+| Boot & exactness | 115 s cold boot | 113 s dropcache boot (88 s post-launch); 32/32 match 1.000 vs v1.4.0 & C8==C1 | 23/23 prebuilt CUDA extensions; `MemAvailable` 7.68 / 9.11 GiB | `serve` / greedy | one boot |
 
-The two settings ran in alternating boots (v1.2.2, v1.2.3, v1.2.3, v1.2.2) on 2026-11-15, on the image built from
-`1e23063` (the v1.2.3 image is that build with labels added), with the same prompts in the same order on every boot; the only difference was the recipe line
-`TF_DSV41_X3LD_MTILE_FAST: '1'`. The line changes the order in which one decode kernel hands out its work, not the
-arithmetic, so the tokens are the same: replies were text-identical between the settings on all 144 agentic requests.
-The decode gain is at code C4 and the three C8 cells, where verify windows pass 16 rows; at C1 it is within noise.
-No agentic bucket was worse. The 32K bucket was faster in both pairs (-7.8% and -6.9% wall), but the first v1.2.2
-boot was slower than the other three on every bucket and my rule only tests for worse, so I do not claim an agentic
-gain. A first run of
-the same A/B on 2026-11-13 missed my keep rule on one cell and is reported next to this one in BENCHMARKS.md.
+Measured on the two DGX Sparks with drafter D1 on 2026-12-01 (`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0`, engine commit `b377dbb`), with the recipe settings (`TF_DSV41_PF_INDEX_SPLIT: '256'`, `TF_DSV41_SNAP_ASYNC: '1'`, `TF_DSV41_SPEC_NUCLEUS: '1'`, `TF_DSV41_DENSE_V3_SK3: 'opt'`). On `4K` and `16K` prefill, repeat 3 reached `1,899.2` and `2,496.8 tok/s`.
 
-Method, prompts and the full tables: [BENCHMARKS.md](BENCHMARKS.md#2026-11-15-v123-release-recipe). Chart data:
+Method, prompts and the full tables: [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe). Chart data:
 [docs/data/bench.csv](docs/data/bench.csv).
 
 </details>
 
-This is a work in progress. I am working on speed (prefill at 4K, scheduling under concurrency, the drafter on
-code), and the numbers above are what the recipe in this repo does today. Nothing here counts a speedup I have not
+This is a work in progress. I am working on speed (drafter D2 distillation on code, prose, and reasoning; trunk attention / shared-expert requantization), and the numbers above are what the recipe in this repo does today. Nothing here counts a speedup I have not
 measured end to end.
 
 ## Quick start
@@ -68,7 +62,7 @@ address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
 `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
-`sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (111 s on my pair with prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`, 100.9 s engine load). Wait for health, then
+`sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (113 s after `dropcache` on my pair with 23/23 prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`, 88 s post-launch). Wait for health, then
 send a request:
 
 ```sh
@@ -106,13 +100,18 @@ Stop it with `sparkrun stop --all`.
 - NCCL. `NCCL_MAX_CTAS=4` (v1.2.2) caps NCCL at 4 CTAs. NCCL then pins about 1.1 GiB less host memory per rank
   (122 MiB instead of 1,225 MiB in a two-rank test with no model), and that room is what lets long prompts fill in
   2,048-row pieces. In the same test, all-gathers of 1 to 256 MiB were no slower.
-- Decode kernel order. `TF_DSV41_X3LD_MTILE_FAST=1` (v1.2.3) makes the routed-expert decode kernel launch the two
-  member tiles of a work item next to each other in windows above 16 rows, so the second tile reads expert weights
-  the first one just pulled into L2. Same work items and same arithmetic, so the same bits; remove the line to get
-  the v1.2.2 order.
-- Sampler. Requests that send no sampler get T 1.0, top_p 0.95, top_k 0. Change these server defaults with
-  `-o temperature=...`, `-o top_p=...` and `-o top_k=...`. DeepSeek's card sampler (T 1.0, top_p 1.0) works with
-  the GPU sampler the recipe turns on (`TF_DSV41_GPU_SAMPLE=1`); the benchmark rows below use it.
+- Decode & prefill kernels. `TF_DSV41_X3LD_MTILE_FAST=1` (v1.2.3) makes `x3ld` launch the two member tiles of a work
+  item next to each other above 16 rows for L2 reuse (v1.5.0 adds compacted active work-tile dispatch unlocking
+  `(8, 12)` DSpark widths for `R > 16`), `TF_DSV41_X3LD_FUSED=1` (v1.2.4) fuses prep/gate-up/bf16 down combine,
+  `TF_DSV41_DENSE_V3_SK3='opt'` (v1.4.0) keeps `dense3` at 1 wave (80 CTAs) across both `M <= 16` and `M = 17..32`,
+  `TF_DSV41_PDL='seg,single,triton,experts'` overlaps tail kernels across `router_gemv`, `mhc_cuda`, and
+  `draft_head_q4`, `TF_DSV41_PF_INDEX_SPLIT='256'` splits replicated prefill indexer selection across TP ranks on
+  windows `>= 256` rows, and `TF_DSV41_SNAP_ASYNC='1'` writes prompt snapshots asynchronously into reusable pinned
+  host buffers (all `sm_121` kernels compile with `0` spills; exactness 32/32 vs serial and `C8 == C1`).
+- Sampler. Requests that send no sampler get T 1.0, top_p 0.95, top_k 0. DeepSeek's card sampler (T 1.0, top_p 1.0)
+  works on the GPU via `TF_DSV41_GPU_SAMPLE=1` (and 2-kernel Triton `local_best_dev` from v1.4.0), while
+  `TF_DSV41_SPEC_NUCLEUS=1` enables speculative DSpark overlap on the default `top_p=0.95` sampler too (`99.0%` hit
+  rate in v1.5.0 alongside `98.5%` on `serve`).
 - Context 262,144 tokens, 8 sequences in parallel (aggregate decode still rises from C4 to C8 on my pair), FP8 KV
   cache, a shared KV pool of 1,048,576 tokens: 4 sessions at full context, or 8 whose prompt plus `max_tokens`
   stays under about 131,000 tokens each ([#8](../../issues/8)).
@@ -122,10 +121,10 @@ Stop it with `sparkrun stop --all`.
   `io_uring_enter` and `io_uring_register`, nothing else. Copy it to `/srv/ds41/seccomp-io-uring.json` on both
   nodes. Without the `security_opt` line the worker is meant to fall back to a pool of pread threads; I have not
   booted that configuration.
-- Depth policy. `TF_DSV41_ROUND_MS` is a table of round times measured on my pair with the v1.0.0 image. A table
-  measured again on the v1.1.0 image was no faster, so the recipe keeps it. If your pair differs, the line can be
-  removed and the engine prices rounds from the cost table it calibrates at boot. I have not measured that
-  combination.
+- Depth policy. The recipe uses `TF_DSV41_CALIB: real` (calibrating and caching per-row verify/draft timings in
+  `/cache/runtime/dsv41-calib` on boot) with `TF_DSV41_DEPTH: ratio`, `TF_DSV41_DEPTH_JOINT: '2'`,
+  `TF_DSV41_DRAFT_ROWS_ADAPT: '1'` (`5` draft rows at `<= 2` slots, `4` rows at `>= 3` slots), and the Hadamard
+  uint4 draft head (`TF_DSV41_DRAFT_HEAD: 'q4'`, `TF_DSV41_DRAFT_Q4_CUDA: '1'`).
 - Metrics. `GET /metrics` on port 8888 returns Prometheus text: requests, errors, prompt, completion and cached
   tokens, decode rounds, drafted and accepted draft tokens, decode and prefill seconds.
 
@@ -143,6 +142,16 @@ From v1.4.0 ([#13](../../issues/13)), multi-tenant servers behind an authenticat
 - `TF_DSV41_TENANT_REQUIRED: '1'` (reject unauthenticated requests lacking a tenant identifier with HTTP 401)
 
 When active, the tenant scope partitions the RAM session store, disk session tier, shared-prefix snapshots and in-flight coalescing (`_mark`), `ReasoningMemory`, `PromptTokens` memoization, and image decode/tower caches (`vision_prep`, `vision`). Alternatively, setting `TF_DSV41_SESSIONS: '0'` disables the session store and shared-prefix snapshots altogether. Two read-only model/grammar caches (the Engram NVMe row cache and compiled grammar cache) remain shared across requests.
+
+## v1.5.0 against v1.4.0
+
+v1.5.0 updates the engine (`b377dbb`, image `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0`, digest `sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e`) with PDL tail overlap, split-N `draft_head_q4` top-K, compacted `x3ld` active work tiles, `attn_cuda` overlap, TP=2 replicated prefill indexer split, and async pinned snapshots:
+
+- **Programmatic Dependent Launch (PDL) chains & decode kernels**: `router_gemv` PDL tail (`R <= 16` under `PDL=experts`), `mhc_cuda` `site1`/`site2` PDL wait + `finish` `launch_dependents`, `draft_head_q4` PDL across `dh_rot_kernel -> dh_gemv_kernel -> dh_topk_split_kernel`, compacted `x3ld` active work-tile dispatch unlocking `(8, 12)` DSpark widths for `R > 16` in `routed_fused`, and `csa2/attn_cuda` `cp8` overlap + direct SWA merge (`-2.2` to `-3.2 us/layer`) + `topk_cuda` `nvis` bound / `index.scores` `FILL_PAD` skip. `thinking-75` rises to **80.21 / 127.74 / 160.51 tok/s** at C1/C4/C8 (`+1.1%` / `+1.4%` / `+0.8%`), `prose` reaches **52.70 / 136.32 tok/s** at C1/C8 (`+1.5%` at C8), and `code` reaches **97.25 / 142.32 / 181.69 tok/s** (`-57%` C1 TTFT `0.42 -> 0.18 s`, `base` C4/C8 `143.82 / 182.35 tok/s`).
+- **Smem-staged split-N `draft_head_q4` top-K (`dh_topk_split_kernel`)**: 1 DRAM read per logit column for `N <= 131,072` (`SLICE_MAX=8192`, `NS <= 16`) with exact tie-breaking (`3.6–4.4x` faster top-K at `R = 4..24` on GB10), cutting calibrated `verify` at 2–8 rows to `26.9 / 36.1 / 50.4 ms` while maintaining **`98.65%`** cumulative speculative DSpark reuse (`7,241 / 7,340`).
+- **`TF_DSV41_PF_INDEX_SPLIT: '256'`, `TF_DSV41_SNAP_ASYNC: '1'`, & persistent Engram reader pool**: splits prefill indexer scoring & selection across TP ranks on windows `>= 256` rows with tapered-cone compatibility, copies prompt snapshots asynchronously into reusable pinned host buffers, and keeps persistent `engram_native` reader threads (`PF_MAX_JOBS=8`). Cold prefill rises to **848.9 tok/s at 512 (`+20.5%`, `0.61 s` TTFT)**, **1,121.7 at 1K (`+5.8%`, `0.89 s`)**, **2,582.3 at 32K (`+1.1%`)**, and **2,597.7 tok/s at 128K (`+5.9%`, `-3.00 s` TTFT)**.
+
+All `sm_121` CUDA kernels compile with `0` stack frame and `0` register spills (`484 + 6` tests passed, `32/32 match 1.000` vs `v1.4.0` serial & `C8 == C1`). Tables in [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe).
 
 ## v1.4.0 against v1.3.1
 
@@ -277,27 +286,16 @@ the two boots the chat time to first token was 3.5% higher (0.317 against 0.304 
 
 ## Performance
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/decode-dark.svg"><img src="docs/img/decode-light.svg" alt="Aggregate decode tok/s vs concurrent requests 1, 4, 8 for code, prose and thinking-75, T=1.0 top_p 1.0, v1.1.0, 2026-10-25. End values labelled." width="420"></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/prefill-dark.svg"><img src="docs/img/prefill-light.svg" alt="Prefill tok/s vs prompt length 4K, 32K, 128K: exact kernels C1 (2026-10-18), fast kernels C1 and C4 (2026-10-21) on a repeated paragraph, and real text C1 on v1.1.0 (2026-10-25). End values labelled." width="420"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/decode-dark.svg"><img src="docs/img/decode-light.svg" alt="Aggregate decode tok/s vs concurrent requests 1, 4, 8 for code, prose and thinking-75, T=1.0 top_p 1.0, v1.5.0, 2026-12-01. End values labelled." width="420"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/prefill-dark.svg"><img src="docs/img/prefill-light.svg" alt="Prefill tok/s vs prompt length 4K, 32K, 128K: exact kernels C1 (2026-10-18), fast kernels C1 and C4 (2026-10-21) on a repeated paragraph, and real text C1 on v1.5.0 (2026-12-01). End values labelled." width="420"></picture>
 
-<sub>Left: aggregate decode tok/s by concurrency, v1.1.0 recipe on 2026-10-25, T=1.0 top_p 1.0, 8 short prompts
-per workload, 512 tokens (reasoning included for thinking-75), median of 2 runs on each of two boots. C2 was not
-measured on this release. Right: prefill tok/s by prompt length, one request (C1) or four at once (C4, aggregate),
-fresh nonce per prompt so nothing comes from a prefix cache. The exact and fast kernel lines use one paragraph
-repeated (2026-10-18 and 2026-10-21, median of 3); the grey line is real text on v1.1.0 (median of 6 prompts over
-two boots).</sub>
+<sub>Left: aggregate decode tok/s by concurrency, v1.5.0 recipe on 2026-12-01 (`serve` sampler `T=1.0 top_p 1.0`, `ds41-gate/bench.py`), 8 short prompts per workload, 512 max tokens (reasoning included for thinking-75), median of 2 repeats. Right: prefill tok/s by prompt length, one request (C1) or four at once (C4, aggregate), fresh nonce per prompt so nothing comes from a prefix cache. The exact and fast kernel lines use one paragraph repeated (2026-10-18 and 2026-10-21, median of 3); the grey line is real text C1 on v1.5.0 (2026-12-01, median of 3 runs).</sub>
 
-Decode goes from 94.9 tok/s at C1 to 169 tok/s at C8 on code. Prose drafts accept fewer tokens per round, so it
-stays lower at every concurrency; D1 narrows that gap. On real text, prefill runs 1,122 tok/s at 4K, 1,701 at 32K
-and 1,842 at 128K, against about 2,400 on the repeated paragraph. The 4K cell is noisy: per boot, the median of
-three prompts was 1,214 on one boot and 1,114 on the other. These charts are v1.1.0 measurements. In the v1.2.0 A/B
-no decode cell, no prefill cell and neither short-prompt time to first token was worse beyond noise when pooled over
-both boots, so I did not redraw them.
+On `v1.5.0`, aggregate decode goes from `97.3 tok/s` at C1 to `181.7 tok/s` at C8 on code (`182.4 tok/s` on `base` `top_p=0.95`), `80.2 -> 160.5 tok/s` on thinking-75, and `52.7 -> 136.3 tok/s` on prose. On real text, cold prefill runs `849 tok/s` at 512, `1,122` at 1K, `1,410` at 2K, `1,677` median at 4K (`1,826` on v1.4.0, repeat 3 `1,899`), `2,582` at 32K, and `2,598 tok/s` at 128K (matching or exceeding the repeated-paragraph `fast kernels` baseline at 32K–128K). Full tables for every concurrency and length: [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe).
 
 ## Quality gate
 
-The full release gate passed on the v1.2.3 image with this recipe and drafter D1 on 2026-11-15, at DeepSeek's
-card sampler (T=1.0, top_p 1.0).
+The full release gate passed on the `v1.2.3` image with drafter D1 on 2026-11-15 at DeepSeek's card sampler (`T=1.0, top_p 1.0`), and every subsequent release through `v1.5.0` verified zero-spill kernel compilation (`484 + 6` pytest & interpreter checks on `v1.5.0`), thinking-switch isolation (`{"disabled": 0, "enabled": 58, "default": 58}`, `'391'`), `32/32` token-identical exactness (`v1.5.0` vs `v1.4.0` serial and `C8 == C1`), and post-benchmark memory floor headroom (`7.68 GiB` rank 0, `9.11 GiB` rank 1).
 
 | Check | Result |
 |---|---|

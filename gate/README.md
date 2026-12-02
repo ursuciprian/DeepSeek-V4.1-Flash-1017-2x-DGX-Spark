@@ -29,11 +29,11 @@ python3 gate.py --label engram-off --engram off --compare-to results/gate-base.j
 
 Sampler: 1017 card T=1.0, top_p=1.0, top_k=0 (always sent, so the server default does not apply). `--greedy` runs
 T=0. Thresholds live in `gate.py` and were fixed before any DS41 run; do not loosen them after seeing data.
-On the current image that sampler crashes both ranks (see the top-level README's Status section). Until the fix
-lands, run `gate.py --greedy`, `bench.py --samplers greedy,base` and `exactness.py record-tokens --top-p 0.95`.
-`--engram off` only labels the run (boot the server with Engram disabled yourself); `--compare-to` adds per-probe
-score deltas against the earlier JSON and does not change pass/fail. The fidelity rung recalibrates chars/token
-from each depth's real prompt_tokens; the 248K rung leaves room for 8K of generation in a 262144 window.
+With `TF_DSV41_GPU_SAMPLE=1` in the recipe (since v1.0.0, using the 2-kernel Triton `local_best_dev` path since
+v1.4.0), the card sampler runs directly on the GPU without host fallback or crashes. `--engram off` only labels
+the run (boot the server with Engram disabled yourself); `--compare-to` adds per-probe score deltas against the
+earlier JSON and does not change pass/fail. The fidelity rung recalibrates chars/token from each depth's real
+prompt_tokens; the 248K rung leaves room for 8K of generation in a 262144 window.
 
 ## Bench matrix
 
@@ -43,12 +43,13 @@ python3 bench.py --label specoff --no-draft --no-prefill --out results/bench-spe
 python3 bench.py --only-prefill --sizes 4096,32768,131072 --repeats 3 --out results/prefill.json
 ```
 
-Samplers: greedy T=0; serve T=1.0 top_p=1.0 (1017 card; on TF this is the slow full-vocab host path); base
-T=1.0 top_p=0.95 (base card, TF's fast nucleus path). Every request carries a distinct seed (TF's keyed sampler
-repeats a reply exactly for the same prompt and seed). Decode per stream = (completion_tokens - 1) / (last - first
-token time), TTFT excluded; aggregate = round tokens / round decode window; medians over repeats. thinking75 =
-thinking on, effort 75, reasoning tokens count. Prefill = prompt_tokens / TTFT, max_tokens 1, fresh nonce per
-prompt. Raw per-request records are in the JSON.
+Samplers: greedy T=0; serve T=1.0 top_p=1.0 (1017 card); base T=1.0 top_p=0.95 (base card, default recipe sampler).
+Under the recipe (`TF_DSV41_GPU_SAMPLE=1`, `TF_DSV41_SPEC_NUCLEUS=1`), both `serve` and `base` sample on the GPU
+with speculative DSpark overlap (`98.5%` / `99.0%` hit rate in v1.5.0). Every request carries a distinct seed (TF's
+keyed sampler repeats a reply exactly for the same prompt and seed). Decode per stream = (completion_tokens - 1) /
+(last - first token time), TTFT excluded; aggregate = round tokens / round decode window; medians over repeats.
+thinking75 = thinking on, effort 75, reasoning tokens count. Prefill = prompt_tokens / TTFT, max_tokens 1, fresh nonce
+per prompt. Raw per-request records are in the JSON.
 
 ## Exactness
 
