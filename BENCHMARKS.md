@@ -3,6 +3,16 @@
 Every number here comes from my two DGX Sparks. The newest results are first; the older sections follow
 unchanged. Chart data for the README: [docs/data/bench.csv](docs/data/bench.csv).
 
+## 2026-12-08: v1.5.1 release recipe
+
+Bug-fix patch over `v1.5.0`: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.1` (engine commit `fc77907`, tag `v1.5.1`, digest `sha256:e7e2f5811d5842bcdf83ef76e4a69c4b1a628a11ea9d8a954304c41fc88921a3`). No CUDA kernels or recipe env knobs changed; all `v1.5.0` speed tables carry forward bit-exact.
+
+- **Template-less startup fix ([#25](../../issues/25))**: `Dsv41App.__init__` passes `load_template=False` to `glm5_next.spark.server.App`, so checkpoints at pinned revision `afc7aa0a` (which carry no `chat_template.jinja` and no `chat_template` key in `tokenizer_config.json`) boot cleanly. Verified live on TP=2 against a hardlink view with `chat_template.jinja` removed (`lvv-v2-k6-notmpl`): dropcache boot healthy in **`125 s`** (`96 s` post-launch).
+- **Tapered-cone multimodal fix ([#26](../../issues/26))**: Added `vision.trim(win, k)` and invoked it inside `cone._trim` (plus an empty-position guard in `vision.moe`) so `st.image` (`pos`, `vids`, `keep`) shifts and filters in lockstep with tapered decoder rows under the recipe defaults (`TF_DSV41_IMAGES=native` + `TF_DSV41_CONE_TAPER=1`).
+  - Container pytest on GB10 (`23/23` prebuilt extensions): **`124 passed, 0 skipped, 0 failed`**, including TP=1 and TP=2 tapered-cone + `bias_vl` multimodal bit-exactness against untapered full mode (`subcone_before`, `subcone_straddle`, `subcone_after`, `long_multi`).
+  - Live TP=2 streamed `image_url` verification (`128x128` 4-quadrant RGB PNG, `thinking: disabled`): short sub-cone (`210` prompt tokens), long full-cone with image at start (`4,385` tokens), and long full-cone with image at end (`4,381` tokens) all returned HTTP `200` with accurate 4-quadrant color descriptions (`Red / Green / Blue / Yellow`) and `0` server errors.
+- **Thinking switch & exactness**: `{"disabled": 0, "enabled": 58, "default": 58}`, disabled reply `'391'` (`THINKING PASS`); **`32/32 match 1.000`** vs `v1.5.0` serial and **`32/32 match 1.000`** `C8 == C1` (`EXACTNESS PASS`).
+
 ## 2026-12-01: v1.5.0 release recipe
 
 What changed against v1.4.0: image `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0` (engine commit `b377dbb`, tag `v1.5.0`, digest `sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e`), adding:

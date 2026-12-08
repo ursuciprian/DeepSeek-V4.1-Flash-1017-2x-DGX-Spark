@@ -21,11 +21,11 @@
 # (in the image) uses it unless DS41_MASTER is set. On a Spark that address is often Wi-Fi, so pass the head's
 # CX-7 address with `-e DS41_MASTER=<ip>`. NCCL's RoCE v2 GID index is read from sysfs on each rank at start.
 #
-# Image: v1.5.0 (engine commit b377dbb), digest sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e
+# Image: v1.5.1 (engine commit fc77907), digest sha256:e7e2f5811d5842bcdf83ef76e4a69c4b1a628a11ea9d8a954304c41fc88921a3
 description: DeepSeek-V4.1-Flash-1017 EXL3 2.9 bpw, TP=2 over two DGX Sparks, Engram rows from local NVMe
 model: /srv/ds41/checkpoint-d1
 runtime: sglang
-container: ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0
+container: ghcr.io/ursuciprian/ds41-tensorfold:v1.5.1
 
 min_nodes: 2
 max_nodes: 2

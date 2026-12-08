@@ -27,7 +27,7 @@
 | Speculative DSpark reuse | 6,274 / 6,354 (98.74%) | 7,241 / 7,340 (98.65%; 98.48% `serve`, 98.96% `base`) | cumulative C1–C8 suites (`/health` `spec_draft`) | `serve` + `base` | cumulative hits / drafts |
 | Boot & exactness | 115 s cold boot | 113 s dropcache boot (88 s post-launch); 32/32 match 1.000 vs v1.4.0 & C8==C1 | 23/23 prebuilt CUDA extensions; `MemAvailable` 7.68 / 9.11 GiB | `serve` / greedy | one boot |
 
-Measured on the two DGX Sparks with drafter D1 on 2026-12-01 (`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0`, engine commit `b377dbb`), with the recipe settings (`TF_DSV41_PF_INDEX_SPLIT: '256'`, `TF_DSV41_SNAP_ASYNC: '1'`, `TF_DSV41_SPEC_NUCLEUS: '1'`, `TF_DSV41_DENSE_V3_SK3: 'opt'`). On `4K` and `16K` prefill, repeat 3 reached `1,899.2` and `2,496.8 tok/s`.
+Measured on the two DGX Sparks with drafter D1 on 2026-12-01 (`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0`, engine commit `b377dbb`), with the recipe settings (`TF_DSV41_PF_INDEX_SPLIT: '256'`, `TF_DSV41_SNAP_ASYNC: '1'`, `TF_DSV41_SPEC_NUCLEUS: '1'`, `TF_DSV41_DENSE_V3_SK3: 'opt'`). On `4K` and `16K` prefill, repeat 3 reached `1,899.2` and `2,496.8 tok/s`. `v1.5.1` (`fc77907`, 2026-12-08) is a bug-fix patch over `v1.5.0` with identical CUDA kernels and `32/32` bit-exact tokens ([BENCHMARKS.md](BENCHMARKS.md#2026-12-08-v151-release-recipe)).
 
 Method, prompts and the full tables: [BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe). Chart data:
 [docs/data/bench.csv](docs/data/bench.csv).
@@ -54,12 +54,12 @@ sparkrun run deepseek-v4.1-flash-1017-2x-dgx-spark --hosts <head>,<worker> \
   -e DS41_MASTER=<head CX-7 IPv4> --no-follow
 ```
 
-Upgrading from v1.4.0: pull the `v1.5.0` image and take the updated recipe (`TF_DSV41_PF_INDEX_SPLIT: '256'` for TP=2 replicated prefill indexer split with tapered-cone support, `TF_DSV41_SNAP_ASYNC: '1'` for non-blocking pinned snapshots, smem-staged split-N `draft_head_q4` top-K `dh_topk_split_kernel`, compacted `x3ld` active work tiles unlocking `(8, 12)` DSpark widths for `R > 16`, `attn_cuda` `cp8` overlap + direct SWA merge, PDL chains on `router_gemv`/`mhc_cuda`/`draft_head_q4`, and persistent concurrent `engram_native` reader threads). Upgrading from v1.3.0 or earlier: take the `v1.5.0` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
+Upgrading from v1.5.0: pull the `v1.5.1` image (`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.1`) and take the updated recipe; `v1.5.1` fixes template-less startup at pinned checkpoint revision `afc7aa0a` ([#25](../../issues/25)) and multimodal `image_url` prompts under tapered cone prefill ([#26](../../issues/26)). Upgrading from v1.4.0: pull the `v1.5.1` image and take the updated recipe (`TF_DSV41_PF_INDEX_SPLIT: '256'` for TP=2 replicated prefill indexer split with tapered-cone support, `TF_DSV41_SNAP_ASYNC: '1'` for non-blocking pinned snapshots, smem-staged split-N `draft_head_q4` top-K `dh_topk_split_kernel`, compacted `x3ld` active work tiles unlocking `(8, 12)` DSpark widths for `R > 16`, `attn_cuda` `cp8` overlap + direct SWA merge, PDL chains on `router_gemv`/`mhc_cuda`/`draft_head_q4`, and persistent concurrent `engram_native` reader threads). Upgrading from v1.3.0 or earlier: take the `v1.5.1` image and recipe; if upgrading from v1.0.1, build `/srv/ds41/checkpoint-d1` on both nodes first ([docs/setup.md](docs/setup.md#drafter-d1)), or set
 `model:` back to `/srv/ds41/checkpoint` in your copy of the recipe.
 
 `DS41_MASTER` is the head's address on the CX-7 link. Without it the ranks meet on the head's default-route
 address, which on a Spark that address is often Wi-Fi. sparkrun pulls the image
-`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0` (about 11 GB to download, 25 GB unpacked) on the first
+`ghcr.io/ursuciprian/ds41-tensorfold:v1.5.1` (about 11 GB to download, 25 GB unpacked) on the first
 run.
 
 `sparkrun run` returns before the engine is ready. A cold boot takes under 2 minutes (113 s after `dropcache` on my pair with 23/23 prebuilt CUDA extensions and `TF_DSV41_LOAD_THREADS=8`, 88 s post-launch). Wait for health, then
@@ -142,6 +142,13 @@ From v1.4.0 ([#13](../../issues/13)), multi-tenant servers behind an authenticat
 - `TF_DSV41_TENANT_REQUIRED: '1'` (reject unauthenticated requests lacking a tenant identifier with HTTP 401)
 
 When active, the tenant scope partitions the RAM session store, disk session tier, shared-prefix snapshots and in-flight coalescing (`_mark`), `ReasoningMemory`, `PromptTokens` memoization, and image decode/tower caches (`vision_prep`, `vision`). Alternatively, setting `TF_DSV41_SESSIONS: '0'` disables the session store and shared-prefix snapshots altogether. Two read-only model/grammar caches (the Engram NVMe row cache and compiled grammar cache) remain shared across requests.
+
+## v1.5.1 against v1.5.0
+
+v1.5.1 is a bug-fix patch over `v1.5.0` (`fc77907`, image `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.1`, digest `sha256:e7e2f5811d5842bcdf83ef76e4a69c4b1a628a11ea9d8a954304c41fc88921a3`). No CUDA kernels or recipe env knobs changed; all `v1.5.0` speed tables carry forward bit-exact:
+
+- **Template-less startup at pinned revision `afc7aa0a` ([#25](../../issues/25))**: `Dsv41App` passes `load_template=False` to `glm5_next.spark.server.App`, avoiding `RuntimeError: No chat template found` when serving checkpoints without `chat_template.jinja` or `tokenizer_config.json["chat_template"]` (`Dsv41App` formats prompts with DeepSeek's `encoding/encoding.py`). Verified live on TP=2 against a template-less checkpoint view (`125 s` dropcache boot, `96 s` post-launch).
+- **Multimodal `image_url` under tapered cone prefill ([#26](../../issues/26))**: `cone._trim` now trims `st.image` via `vision.trim(win, k)` (`pos`, `vids`, `keep`, plus an empty-position guard in `vision.moe`) so inline `bias_vl` MoE layers stay aligned as decoder rows taper under `TF_DSV41_IMAGES: 'native'` + `TF_DSV41_CONE_TAPER: '1'` (both sub-cone `145 <= n <= 2,560` and full-cone `> 2,560` prompts). Verified by `124` GB10 container pytests (TP=1 & TP=2 tapered vs untapered bit-exactness) and live TP=2 streamed `image_url` chats (`210`, `4,385`, and `4,381` prompt tokens, `0` errors), plus `32/32` token-identical exactness vs `v1.5.0` and `C8 == C1`. Details in [BENCHMARKS.md](BENCHMARKS.md#2026-12-08-v151-release-recipe).
 
 ## v1.5.0 against v1.4.0
 
@@ -295,7 +302,7 @@ On `v1.5.0`, aggregate decode goes from `97.3 tok/s` at C1 to `181.7 tok/s` at C
 
 ## Quality gate
 
-The full release gate passed on the `v1.2.3` image with drafter D1 on 2026-11-15 at DeepSeek's card sampler (`T=1.0, top_p 1.0`), and every subsequent release through `v1.5.0` verified zero-spill kernel compilation (`484 + 6` pytest & interpreter checks on `v1.5.0`), thinking-switch isolation (`{"disabled": 0, "enabled": 58, "default": 58}`, `'391'`), `32/32` token-identical exactness (`v1.5.0` vs `v1.4.0` serial and `C8 == C1`), and post-benchmark memory floor headroom (`7.68 GiB` rank 0, `9.11 GiB` rank 1).
+The full release gate passed on the `v1.2.3` image with drafter D1 on 2026-11-15 at DeepSeek's card sampler (`T=1.0, top_p 1.0`), and every subsequent release through `v1.5.1` verified zero-spill kernel compilation (`484 + 6` pytest & interpreter checks on `v1.5.0`, plus `124` multimodal/serving GB10 container pytests on `v1.5.1`), thinking-switch isolation (`{"disabled": 0, "enabled": 58, "default": 58}`, `'391'`), `32/32` token-identical exactness (`v1.5.1` vs `v1.5.0` serial and `C8 == C1`), and post-benchmark memory floor headroom (`7.68 GiB` rank 0, `9.11 GiB` rank 1).
 
 | Check | Result |
 |---|---|
@@ -357,10 +364,10 @@ and its prefill uses real text, so the bars would not compare; v1.2.0 is left ou
 
 ## Status
 
-- Recipe: the v1.5.0 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
-- Benchmarks & verification: measured on the two DGX Sparks with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe)).
-- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.0`, digest `sha256:3a4aa09d4463059c4894a9217ef521be77aa0efbc2898bd07324b57d8ab8368e` (engine commit `b377dbb`, tag `v1.5.0`).
-- In this release: PDL chains across `router_gemv` (`R <= 16`), `mhc_cuda` (`site1`/`site2`), and `draft_head_q4`; compacted `x3ld` active work tiles unlocking `(8, 12)` DSpark widths for `R > 16`; smem-staged split-N `dh_topk_split_kernel` (`3.6–4.4x` faster top-K at `R = 4..24`); `csa2/attn_cuda` `cp8` overlap + direct SWA merge (`!has_comp`, `-2.2` to `-3.2 us/layer`); `TF_DSV41_PF_INDEX_SPLIT: '256'` TP=2 prefill indexer split with tapered-cone compatibility (`+20.5%` at 512, `+5.8%` at 1K, `+5.9%` at 128K); `TF_DSV41_SNAP_ASYNC: '1'` pinned D2H prompt snapshots; and persistent concurrent `engram_native` reader threads. All `sm_121` kernels compile with `0` spills (`484 + 6` tests passed, `32/32` bit-exact vs `v1.4.0` and `C8 == C1`). Since v1.4.0: `TF_DSV41_SPEC_NUCLEUS: '1'`, `TF_DSV41_DENSE_V3_SK3: 'opt'`, per-tenant cache scope isolation ([#13](../../issues/13)), and post-load workspace reclaim ([#11](../../issues/11)).
+- Recipe: the v1.5.1 settings in [recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml](recipes/deepseek-v4.1-flash-1017-2x-dgx-spark.yaml).
+- Benchmarks & verification: `#25` and `#26` verified on the two DGX Sparks on 2026-12-08 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-08-v151-release-recipe)); speed tables measured on `v1.5.0` with drafter D1 on 2026-12-01 ([BENCHMARKS.md](BENCHMARKS.md#2026-12-01-v150-release-recipe)).
+- Image: `ghcr.io/ursuciprian/ds41-tensorfold:v1.5.1`, digest `sha256:e7e2f5811d5842bcdf83ef76e4a69c4b1a628a11ea9d8a954304c41fc88921a3` (engine commit `fc77907`, tag `v1.5.1`).
+- In this release: template-less startup at pinned revision `afc7aa0a` (`load_template=False` in `Dsv41App`, [#25](../../issues/25)), `vision.trim` in `cone._trim` fixing multimodal `image_url` prompts under tapered cone prefill (`TF_DSV41_IMAGES: 'native'` + `TF_DSV41_CONE_TAPER: '1'`, [#26](../../issues/26)), `124` GB10 container pytests + live TP=2 streamed `image_url` verification (`0` errors), and `32/32` bit-exact tokens vs `v1.5.0` (`C8 == C1`). Since v1.5.0: PDL chains across `router_gemv` (`R <= 16`), `mhc_cuda` (`site1`/`site2`), and `draft_head_q4`; compacted `x3ld` active work tiles unlocking `(8, 12)` DSpark widths for `R > 16`; smem-staged split-N `dh_topk_split_kernel` (`3.6–4.4x` faster top-K at `R = 4..24`); `csa2/attn_cuda` `cp8` overlap + direct SWA merge (`!has_comp`, `-2.2` to `-3.2 us/layer`); `TF_DSV41_PF_INDEX_SPLIT: '256'` TP=2 prefill indexer split with tapered-cone compatibility (`+20.5%` at 512, `+5.8%` at 1K, `+5.9%` at 128K); `TF_DSV41_SNAP_ASYNC: '1'` pinned D2H prompt snapshots; persistent concurrent `engram_native` reader threads; `TF_DSV41_SPEC_NUCLEUS: '1'`, `TF_DSV41_DENSE_V3_SK3: 'opt'`, per-tenant cache scope isolation ([#13](../../issues/13)), and post-load workspace reclaim ([#11](../../issues/11)).
 - Open items tracked as issues:
   - [#7](../../issues/7) trunk attention / shared-expert requantization exploration
   - [#1](../../issues/1) community results and setup reports
