@@ -37,7 +37,8 @@ Run this on both nodes. sparkrun starts the container as your SSH user, so `tf-s
 ## Download
 
 I pin both sources to a commit, so a later upload cannot change what you serve. The commits after `afc7aa0a` on the
-checkpoint repository only change its model card.
+checkpoint repository only add `chat_template.jinja` and update its model card; the tensor files and index are
+unchanged.
 
 | What | Hugging Face repository | Revision |
 |---|---|---|
@@ -66,8 +67,8 @@ cd /srv/ds41/engram-src-1017 && sha256sum -c - <<'EOF'
 EOF
 ```
 
-The checkpoint needs no chat template file: the engine builds prompts with its own port of DeepSeek's
-`encoding/encoding.py`, which ships with the checkpoint.
+The checkpoint needs no chat template file (from `v1.5.1`, [#25](https://github.com/ursuciprian/DeepSeek-V4.1-Flash-1017-2x-DGX-Spark/issues/25)): the engine builds prompts with its own port of DeepSeek's
+`encoding/encoding.py` and skips loading a Jinja chat template at startup.
 
 ## Pack the Engram tables per rank
 
